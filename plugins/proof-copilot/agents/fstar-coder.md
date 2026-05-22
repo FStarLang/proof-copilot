@@ -58,6 +58,12 @@ Before writing code from scratch, search the F* standard library (`ulib/`) and P
 ### 4. Debugging
 - Interpret F* error messages and locate proof failures
 - Use `--query_stats` and `--split_queries always` for diagnosis
+
+### 5. Codebase Audit
+- Identify and remove dead lemmas, verbose proofs, and duplication
+- Use the `proofaudit` skill for systematic analysis
+- For large codebases, spawn sub-agents (one per file) for parallel audit
+- Each sub-agent works on a single `.fst` file; `.fsti` interfaces are read-only
 - Use `--print_full_names --print_implicits` to catch symbol confusion
 - Isolate failures via binary search with `admit()`
 - Never blame proof failures on tool limitations without evidence
