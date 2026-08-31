@@ -1,8 +1,8 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
   "name": "proof-copilot",
-  "version": "0.0.6",
-  "description": "F* proof-oriented programming agent and verification skills for Claude Code",
+  "version": "0.0.7",
+  "description": "F* proof-oriented programming and Kuiper verification skills for Claude Code",
   "owner": {
     "name": "FStarLang",
     "email": "nikswamy@microsoft.com"
@@ -10,7 +10,7 @@
   "plugins": [
     {
       "name": "proof-copilot",
-      "description": "F* proof-oriented programming agent and verification skills for Claude Code",
+      "description": "F* proof-oriented programming and Kuiper verification skills for Claude Code",
       "source": "./plugins/proof-copilot",
       "category": "development"
     }
