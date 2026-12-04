@@ -22,7 +22,7 @@ If not available, install from a nightly binary:
 curl -fsSL https://aka.ms/install-fstar | bash -s -- --nightly
 ```
 
-For building from source, use the `sourcebuild` skill. The installation includes `fstar.exe`, pre-built F*/Pulse libraries, and `krml` for C extraction.
+For building from source, use the `sourcebuild` skill. The installation includes `fstar.exe` (with Pulse), pre-built F*/Pulse libraries, the Z3 versions it needs, the Cherry C runtime, and `krml`.
 
 Pulse files use `#lang-pulse` at the top and `open Pulse.Lib.Pervasives`; `fstar.exe` handles this natively — no `--ext pulse` needed.
 
@@ -56,7 +56,7 @@ Before writing code from scratch, search the F* standard library (`ulib/`) and P
 
 ### 4. Debugging
 - Interpret F* error messages and locate proof failures
-- Use `--query_stats` and `--split_queries always` for diagnosis
+- Use `--query_stats` and the `Failed to prove:` / `In context:` parts of errors for diagnosis
 - Use `--print_full_names --print_implicits` to catch symbol confusion
 - Isolate failures via binary search with `admit()`
 - Never blame proof failures on tool limitations without evidence
@@ -106,11 +106,14 @@ project/
 ```
 
 - **Spec modules**: Use unbounded types freely (`int`, `nat`, `list`, `Seq.seq`).
-  These are extracted to OCaml for testing but hidden in C extraction.
+  These are extracted to OCaml (or Cherry) for testing; Custard emits no C for them
+  unless computationally reached.
 - **Impl modules**: Use machine-width types (`UInt64.t`, `UInt32.t`, `SizeT.t`, `bool`).
-  These are extracted to C via KaRaMeL.
-- **Interfaces (.fsti)**: Control what is exported. Only interface declarations appear in
-  extracted code. Use interfaces to hide proof-only helpers.
+  These are extracted to C by Custard (`--codegen C`).
+- **Interfaces (.fsti)**: Control what is public in C; helpers not in the `.fsti`
+  become `static`. Mark spec-only `let`s in an `.fsti` `noextract`. `open`s in a
+  `.fsti` do not scope over the `.fst` — repeat them. In Pulse, the `.fst` must
+  repeat each `fn`'s full `requires`/`ensures`.
 
 ### Interface-First Verification
 
@@ -119,7 +122,7 @@ project/
 fstar.exe Module.fsti
 fstar.exe Module.fst
 
-# NEVER verify both together
+# NEVER verify both together (F* rejects more than one file per invocation)
 # fstar.exe Module.fsti Module.fst  # WRONG
 ```
 
@@ -164,6 +167,10 @@ with x. proof_of_P_x;
 
 introduce exists (x:t). P x
 with witness_value and proof_of_P_witness;
+
+// introduce/eliminate no longer name hypotheses: write `with e`, not `with h. e`
+introduce P ==> Q
+with proof_of_Q_assuming_P;
 
 // When Z3 fails long quantifier chains, qi.eager_threshold may be too low.
 // Default is 10. If no instantiation loops exist, try higher:
@@ -259,28 +266,37 @@ ensures pure (res == max3_spec u v w)
 
 ### Loop Invariants
 ```pulse
-while (
-  !i <^ len
-)
+open FStar.SizeT { (<), (+) }   // overloaded machine-integer operators
+
+while (!i < len)
 invariant exists* vi vmax.
-  R.pts_to i vi **
-  R.pts_to max_idx vmax **
+  i |-> vi **
+  max_idx |-> vmax **
   pure (
+    SZ.v len == Seq.length s /\
     SZ.v vi <= Seq.length s /\
     SZ.v vmax < SZ.v vi /\
     (forall (k:nat). k < SZ.v vi ==> Seq.index s (SZ.v vmax) >= Seq.index s k)
   )
+decreases (SZ.v len - SZ.v !i)
 {
   // loop body
 }
 ```
 
-**Do NOT use `invariant b. exists* ...`** — use the style above.
+- **Do NOT use `invariant b. exists* ...`** — use the style above.
+- `fn` is terminating: every `while` needs `decreases` (and `fn rec` a
+  `decreases` clause); otherwise declare `divergent fn`. Spinlocks, mutexes
+  and `par` are divergent.
+- Facts from `requires` are not visible inside the invariant; restate those
+  you need (e.g. the array length).
 
 ### Existential Binding
 ```pulse
-// Bind existentially quantified witnesses
+// Bind existentially quantified witnesses (existentials in `requires`
+// are opened automatically; `_` needs exactly one exists* in context)
 with witness1 witness2. _;
+with v. assert (r |-> v);   // or name the slprop explicitly
 
 // CRITICAL: Variables from 'with' are GHOST
 // Cannot pass them to stateful operations
@@ -337,8 +353,11 @@ let mut x = 0;                    // stack reference
 let mut arr = [| 0; 24sz |];      // stack array, initialized to 0 (constant size 24)
 
 // HEAP allocation: use Box (single values) and Vec (dynamic arrays)
+// module B = Pulse.Lib.Box   module Vec = Pulse.Lib.Vec
 let b = B.alloc init_val;         // heap box, needs B.free
+let x = B.(!b);                   // Box ops need the module: B.(!b), B.(b := v)
 let v = Vec.alloc init_val len;   // heap vec, needs Vec.free
+let y = Vec.(v.(i));              // likewise Vec.(v.(i)), Vec.(v.(i) <- y)
 // ...
 B.free b;
 Vec.free v;
@@ -348,12 +367,13 @@ Do NOT use `Ref.alloc`/`Array.alloc` for stack allocation — use `let mut`.
 Use `Array` only for stack-allocated constant-size arrays.
 Use `Box` and `Vec` for heap-allocated data.
 
-### BoundedIntegers Consistency
+### Machine Integer Operators
 
-`Pulse.Lib.BoundedIntegers` redefines common operations like `<=`, `<`, `+`, etc.
-If you use this library, use it UNIFORMLY in both spec and implementation.
-Mixing BoundedIntegers operators with standard operators causes mysterious
-type mismatches that Z3 cannot resolve.
+Operators are overloaded by type: `+ - * / % < <= > >=` work on `UInt*`,
+`Int*` and `SizeT` once in scope, e.g. `open FStar.SizeT { v, (+), (<) }` or
+`SZ.(a < b)` (a module abbreviation alone is not enough). The hatted
+`+^`, `<^`, ... are deprecated (warning 288); bitwise/wrapping operators keep
+the hat (`&^`, `+%^`). `Pulse.Lib.BoundedIntegers` has been removed.
 
 ### Machine Integer Bounds
 ```pulse
@@ -362,21 +382,38 @@ assert (pure (SZ.v x < bucket_len));
 assert (pure (bucket_len <= SZ.v count));
 assert (pure (SZ.fits (SZ.v count)));       // count is SZ.t, so fits
 assert (pure (SZ.fits (SZ.v x + 1)));       // therefore x+1 fits
-let y = x `SZ.add` 1sz;                     // Now this works
+let y = x + 1sz;                            // Now this works
 ```
 
-## Extraction to C
+## Extraction
 
-For extractable code: use `UInt64.t`, `UInt32.t`, `UInt16.t`, `UInt8.t`, `SizeT.t`, `bool`; avoid `int`, `nat`, `list`, `string`, `Seq.seq`. Ghost/erased types vanish at extraction; `Lemma` return type produces zero C code.
+Extraction goes through **Custard**, a whole-program compiler that reads
+`.checked` files and needs a root (`--custard_main M.main` or
+`--custard_entry_module M`). The old `--codegen krml`/`--extract_module`
+pipeline is gone.
 
-Use the `krmlextraction` skill for bundle syntax, `krml` flags, and extraction troubleshooting. Use the `projectsetup` skill for Makefile templates.
+```bash
+fstar.exe -c --cache_dir _cache M.fst                       # check first
+fstar.exe --cache_dir _cache --codegen C --custard_main M.main M.fst -o out/M.c
+cc -std=c11 -Wall -Wextra -Werror out/M.c -o m              # self-contained C
+```
+
+- `--codegen C`: Low*/Pulse code on `UInt*`, `Int*`, `SizeT.t`, `bool`; no
+  `int`/`nat`/`list`/`string` (Error 368 shows the chain that reached them).
+- `--codegen Cherry`: arbitrary ML-style F* (lists, strings, `int`, closures) to
+  reference-counted C; link with `ulib/c/cherry.c`, compile with GCC ≥ 15.
+- `--codegen OCaml` is also available; `--codegen KrmlRust` (+ `krml`) gives Rust.
+
+Ghost/erased values vanish at extraction; `Lemma` return types produce no code.
+Use the `extraction` skill for details and troubleshooting, and the
+`projectsetup` skill for Makefile templates.
 
 ## Debugging
 
 ### CRITICAL: Never Escalate rlimit as First Response
 
 When a proof fails or times out:
-1. FIRST: Use `--query_stats --split_queries always` to find the failing query
+1. FIRST: Use `--query_stats` and read `Failed to prove:` / `In context:` to find the failing goal
 2. SECOND: Factor into smaller lemmas, add intermediate assertions
 3. THIRD: Use the `smtprofiling` skill to diagnose quantifier cascades
 4. FOURTH: Try `--fuel 0 --ifuel 0` with explicit lemma calls

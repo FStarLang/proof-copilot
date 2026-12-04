@@ -16,12 +16,15 @@ This skill is used when:
 ### Step 1: Identify the Failing Query
 
 ```bash
-fstar.exe --query_stats --split_queries always Module.fst 2>&1 | grep -E 'cancelled|failed|succeeded'
+fstar.exe --query_stats Module.fst 2>&1 | grep -E 'Query-stats|Failed to prove|In context'
 ```
 
-- `--query_stats` shows time and result per query
-- `--split_queries always` separates each assertion into its own query
-- Look for `cancelled` (timeout) or `failed` queries
+- `--query_stats` shows time, fuel and rlimit per goal (each goal is its own
+  query by default; `--split_queries` was removed)
+- Look for `failed` goals; `canceled`/`resource limits reached` means timeout
+- The error's `Failed to prove:` and `In context:` lines give the exact goal and
+  hypotheses — read them before adding assertions
+- F* may stop at the first failing definition; fix errors top-down
 
 ### Step 2: Isolate the Failure Point
 

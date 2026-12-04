@@ -22,14 +22,15 @@ The canonical agent and skill files live under `plugins/proof-copilot/` and are 
 | **specreview** | Review F*/Pulse specifications for completeness, strength, and usability — catch weak postconditions and missing spec-impl connections. |
 | **fstarmcp** | Use the F* MCP server for interactive, incremental typechecking — create a session once, then re-typecheck modified code without restarting F*. |
 | **projectsetup** | Structure a new F*/Pulse verification project with Makefile and directory layout. |
-| **sourcebuild** | Build F*, Pulse, and KaRaMeL from source (fstar2 branch). |
-| **krmlextraction** | Extract verified F*/Pulse code to C via KaRaMeL. |
+| **sourcebuild** | Install an F* nightly/release binary, or build F* + Pulse from source (master branch). |
+| **extraction** | Extract verified F*/Pulse code with Custard: direct C, Cherry (ML-style F* to C), OCaml, and KaRaMeL C/Rust. |
 | **pal** | Write and verify PAL (Proof Annotated Language for C) annotations and F*/Pulse helper modules, with lessons from large-scale agent proof runs; includes a lint for annotation pitfalls, a toolchain preflight and a verifier-log summarizer. |
 
 ## Prerequisites
 
-- **F\*** — The agent can build F* from source using the `sourcebuild` skill (requires `git`, `opam`/OCaml ≥ 4.14, and `Z3`). Alternatively, install a pre-built release from [fstar-lang.org](https://fstar-lang.org). Either way, `fstar.exe` must be on your PATH or configured via `FStar.fst.config.json`.
-- **Z3** — The SMT solver used by F*. The `sourcebuild` skill can install the required versions automatically, or install alongside F* from a release.
+- **F\*** — Install a binary nightly with `curl -fsSL https://aka.ms/install-fstar | bash -s -- --nightly` (or `--release`), which includes Pulse, the libraries, `krml` and the required Z3 versions. Alternatively, build from source using the `sourcebuild` skill (requires `git`, `opam`/OCaml ≥ 4.14, and Z3). Either way, `fstar.exe` must be on your PATH or configured via `FStar.fst.config.json`.
+- **Z3** — The SMT solver used by F* (default version 5.3.0). Bundled with binary packages; the `sourcebuild` skill covers installing it for source builds.
+- **C compiler** (optional) — For compiling extracted C; Cherry output needs GCC ≥ 15.
 - **Rust/Cargo** (optional) — Required only for building the F* MCP server for incremental typechecking. See the `sourcebuild` and `fstarmcp` skills.
 
 ## Installation

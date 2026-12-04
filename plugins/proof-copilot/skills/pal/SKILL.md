@@ -127,7 +127,7 @@ make            # or: make -j$(nproc) verify; make -k
   tracked C file changed; `touch` it to force), delete that module's `.checked` file, and check
   it alone. After editing a helper `.fst`, also delete the `.checked` files of the modules that
   use it, or a stale cache will hide your change.
-- Some F\* wrappers accept only one file per call when `--ext fly_deps` is on; check files one
+- F\* accepts only one file per invocation (`--ext fly_deps` is on by default); check files one
   call at a time.
 - `--palow-permissive` turns translation errors into comments. Use it to survey everything PAL
   cannot translate, then report those constructs before you start proving.

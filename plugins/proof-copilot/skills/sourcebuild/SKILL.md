@@ -1,264 +1,160 @@
 ---
 name: sourcebuild
-description: Build F*, Pulse, and KaRaMeL from source (fstar2 branch) for use in a verification project
+description: Install an F* nightly/release binary, or build F* + Pulse (+ KaRaMeL) from source (master branch) for use in a verification project
 tools: Bash, Read
 ---
 
 ## Invocation
 
 This skill is used when:
-- Setting up a fresh F*/Pulse/KaRaMeL toolchain from source
+- Installing F*/Pulse for a project (binary nightly or release)
+- Building F*/Pulse from source, e.g. to test an unreleased fix
 - Writing a setup script for a project that depends on F*
-- Understanding the fstar2 build system and directory layout
 - Troubleshooting build failures
 
-## Prerequisites
+## Preferred: Binary Install
 
-- **git**
-- **opam** (OCaml package manager) with OCaml >= 4.14
-- **Z3** (SMT solver) — multiple versions needed: 4.8.5 and 4.13.3 at minimum
-
-### Installing opam and OCaml
+The binary package contains `fstar.exe` with Pulse built in, the pre-checked
+F*/Pulse libraries, `krml`, the Cherry runtime (`ulib/c/cherry.{h,c}`) and the
+required Z3 versions (4.8.5, 4.13.3, 4.15.3, 5.3.0; the default is 5.3.0).
 
 ```bash
-# Install opam (if not present)
-bash -c "sh <(curl -fsSL https://opam.ocaml.org/install.sh)"
-
-# Initialize with a suitable OCaml compiler
-opam init --compiler=ocaml.5.3.0 --disable-sandboxing
-eval $(opam env)
+curl -fsSL https://aka.ms/install-fstar | bash -s -- --nightly    # latest nightly
+curl -fsSL https://aka.ms/install-fstar | bash -s -- --release    # latest weekly release (default)
 ```
 
-### Installing Z3
+Installer options: `--version V`, `--list`, `--dest DIR` (default `~/.local/fstar`),
+`--link-dir DIR` (default `~/.local/bin`, gets `fstar.exe` and `krml` symlinks),
+`--no-link`. The same script is `.scripts/install-fstar.sh` in the F* repo.
 
-F* ships a helper script to download the correct Z3 versions:
+Check the install:
 
 ```bash
-# After cloning (see below), install Z3 to a directory on your PATH
-bash FStar/.scripts/get_fstar_z3.sh /usr/local/bin
+fstar.exe --version
+fstar.exe --locate_lib          # .../lib/fstar  (ulib, pulse, ulib/c)
+fstar.exe --locate_z3 5.3.0
 ```
 
-This downloads Z3 4.8.5, 4.13.3, and 4.15.3 as `z3-4.8.5`, `z3-4.13.3`, `z3-4.15.3`.
-F* selects the appropriate version automatically.
+Compiling extracted OCaml (`fstar.exe --ocamlopt`) against a binary package
+requires the exact OCaml build F* was built with; otherwise you get
+`inconsistent assumptions over interface "Stdlib"` or
+`Corrupted compiled interface`. For OCaml-heavy work prefer a source build in
+your own opam switch.
 
-## The fstar2 Branch
+## Source Build
 
-The `fstar2` branch of `FStarLang/FStar` is a unified repository containing:
+### Prerequisites
 
-- **F\*** — the core language and compiler
-- **Pulse** — separation-logic language extension (subdirectory `pulse/`)
-- **KaRaMeL** — C extraction backend (git submodule `karamel/`)
+- **git**, **make**, a C compiler
+- **opam** with OCaml ≥ 4.14 (5.3.0 recommended). Install `libzstd-dev` before
+  creating the switch so the compiler supports compressed artifacts.
+- **Z3**: 4.8.5, 4.13.3, 4.15.3 and 5.3.0 on PATH as `z3-<version>`
 
-This replaces the older setup where F*, Pulse, and KaRaMeL were separate repositories.
-
-## Clone and Build
+```bash
+opam switch create fstar ocaml-base-compiler.5.3.0
+eval $(opam env --switch=fstar)
+```
 
 ### Step 1: Clone
 
+`master` is the development branch (the old `fstar2` branch is obsolete). F*,
+Pulse (`pulse/`) and KaRaMeL (`karamel/` submodule) live in one repository.
+
 ```bash
-git clone --branch fstar2 git@github.com:FStarLang/FStar.git
+git clone https://github.com/FStarLang/FStar.git
 cd FStar
-git submodule update --init karamel
+git submodule update --init      # karamel, ulib/c/mimalloc
 ```
 
-### Step 2: Install OCaml dependencies
+### Step 2: Dependencies
 
 ```bash
 opam install --deps-only ./fstar.opam --yes
+bash .scripts/get_fstar_z3.sh "$HOME/.local/bin"   # installs z3-4.8.5 ... z3-5.3.0
 ```
 
-This installs: batteries, zarith, stdint, yojson, dune, menhir, menhirLib,
-memtrace, mtime, pprint, sedlex, ppxlib, process, ppx_deriving, ppx_deriving_yojson.
-
-### Step 3: Build F* + Pulse
+### Step 3: Build
 
 ```bash
-make -j$(nproc) 3
+make -j$(nproc)          # same as `make 3`: F* with Pulse built in, plus krml
 ```
 
-This runs the full bootstrap pipeline:
-1. **Stage 0**: Pre-built F* compiler (checked into repo)
-2. **Stage 1**: F* compiled by stage 0
-3. **Stage 2**: F* compiled by stage 1 (the verified compiler)
-4. **Stage 3**: Stage 2 + Pulse plugin compiled in + Pulse library verified
-
-After `make 3`, the installed toolchain is at `stage3/out/` and `out/` is a
-symlink to it:
+Bootstrap stages: stage 0 (checked-in OCaml snapshot) → stage 1 → stage 2
+(F*) → stage 3 (stage 2 + Pulse plugin + verified Pulse library). The result
+is installed in `stage3/out/` and `out/` points to it:
 
 ```
 FStar/
-├── out -> stage3/out           # Active installation
-│   ├── bin/fstar.exe           # F* compiler with Pulse plugin
-│   └── lib/fstar/
-│       ├── ulib/               # F* standard library sources
-│       ├── ulib.checked/       # Pre-verified ulib .checked files
-│       ├── pulse/              # Pulse library (common + pulse)
-│       │   ├── common/         # PulseCore sources
-│       │   ├── common.checked/
-│       │   ├── pulse/          # Pulse.Lib sources
-│       │   └── pulse.checked/
-│       └── compiler/           # Compiled OCaml modules (.cmi/.cmx)
-├── bin/fstar.exe -> out/bin/fstar.exe
-├── karamel/                    # KaRaMeL submodule
-│   └── krml                    # KaRaMeL binary (after step 4)
-└── pulse/                      # Pulse source tree
+├── out -> stage3/out
+│   ├── bin/fstar.exe, bin/krml
+│   └── lib/fstar/{ulib,ulib.checked,pulse/...}
+├── bin/fstar.exe -> ../out/bin/fstar.exe
+├── karamel/            # submodule
+└── pulse/              # Pulse sources
 ```
 
-### Step 4: Build KaRaMeL
-
-```bash
-make karamel
-```
-
-This runs `make minimal` in the karamel submodule, building the `krml` binary via dune.
-It does **not** build krmllib (the KaRaMeL standard library `.krml` files) — see the
-krmlextraction skill for how to handle stdlib types.
-
-### Shortcut: Stage 2 Only
-
-If you do not need Pulse, `make 2` builds just F* (faster):
-
-```bash
-make -j$(nproc) 2
-```
-
-This gives you `stage2/out/bin/fstar.exe` and `out -> stage2/out`.
-
-## Using the Built Toolchain in a Project
-
-After building, the key entry points are:
-- `FStar/bin/fstar.exe` — F* compiler with Pulse plugin (symlink to `out/bin/fstar.exe`)
-- `FStar/karamel/krml` — KaRaMeL C extraction tool
-
-The stage3 `fstar.exe` finds Pulse library modules automatically — no extra `--include`
-flags are needed for `Pulse.Lib.*`, `Pulse.Class.*`, etc.
-
-See the `projectsetup` skill for directory layout, Makefile template, and verification flags.
+`fstar.exe` finds the Pulse library automatically — no `--include` needed.
+Use `FSTAR_EXE=/path/to/FStar/out/bin/fstar.exe` in project Makefiles, or put
+`FStar/out/bin` on PATH.
 
 ## Setup Script Template
 
 ```bash
 #!/usr/bin/env bash
 set -euo pipefail
-
-FSTAR_REPO="git@github.com:FStarLang/FStar.git"
-FSTAR_BRANCH="fstar2"
-
-SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
-FSTAR_HOME="$SCRIPT_DIR/tools/FStar"
-JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
-
-# Clone or update
-if [ -d "$FSTAR_HOME/.git" ]; then
-    git -C "$FSTAR_HOME" fetch origin "$FSTAR_BRANCH"
-    git -C "$FSTAR_HOME" checkout "$FSTAR_BRANCH"
-    git -C "$FSTAR_HOME" pull --ff-only
+# Prefer the binary nightly; build from source only if FSTAR_FROM_SOURCE=1.
+if [ "${FSTAR_FROM_SOURCE:-0}" != 1 ]; then
+  curl -fsSL https://aka.ms/install-fstar | bash -s -- --nightly
+  export PATH="$HOME/.local/bin:$PATH"
 else
-    mkdir -p "$(dirname "$FSTAR_HOME")"
-    git clone --branch "$FSTAR_BRANCH" "$FSTAR_REPO" "$FSTAR_HOME"
+  SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+  FSTAR_HOME="$SCRIPT_DIR/tools/FStar"
+  JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
+  if [ -d "$FSTAR_HOME/.git" ]; then
+    git -C "$FSTAR_HOME" pull --ff-only
+  else
+    git clone https://github.com/FStarLang/FStar.git "$FSTAR_HOME"
+  fi
+  cd "$FSTAR_HOME"
+  git submodule update --init
+  opam install --deps-only ./fstar.opam --yes
+  bash .scripts/get_fstar_z3.sh "$HOME/.local/bin"
+  make -j"$JOBS"
+  export PATH="$FSTAR_HOME/out/bin:$HOME/.local/bin:$PATH"
 fi
-
-cd "$FSTAR_HOME"
-git submodule update --init karamel
-
-# Install OCaml deps
-opam install --deps-only ./fstar.opam --yes
-
-# Build F* + Pulse + KaRaMeL
-make -j"$JOBS" 3
-make karamel
-
-echo "F* ready: $FSTAR_HOME/out/bin/fstar.exe"
-"$FSTAR_HOME/out/bin/fstar.exe" --version
+fstar.exe --version
 ```
 
 ## Build Targets Reference
 
-| Target | What it builds | Output |
-|--------|---------------|--------|
-| `make 0` | Stage 0 (pre-built, fast) | `stage0/out/bin/fstar.exe` |
-| `make 1` | Stage 1 (F* built by stage 0) | `stage1/out/bin/fstar.exe` |
-| `make 2` | Stage 2 (F* built by stage 1) | `stage2/out/bin/fstar.exe` |
-| `make 3` | Stage 3 (stage 2 + Pulse) | `stage3/out/bin/fstar.exe` |
-| `make build` | Alias for `make 3` | |
-| `make karamel` | KaRaMeL binary only | `karamel/krml` |
-| `make all` | Full build + tests | |
-| `make setlink-N` | Point `out/` → `stageN/out/` | `out` symlink |
+| Target | What it builds |
+|--------|----------------|
+| `make` / `make build` / `make 3` | F* + Pulse + krml, installed in `stage3/out`, `out` symlink |
+| `make 2` | F* without Pulse (`stage2/out`) |
+| `make 1`, `make 0` | Earlier bootstrap stages |
+| `make install PREFIX=...` | Install stage 3 and krml |
+| `make package` | Binary package (like the nightly) |
+| `make test` | Full test suite (long) |
+
+`FORCE=1` makes the Makefile rebuild more eagerly if you suspect stale state.
 
 ## Troubleshooting
 
-### opam dependency conflict
-
-**Symptom**: `opam install --deps-only ./fstar.opam` fails with version conflicts.
-
-**Fix**: Create a fresh opam switch:
-```bash
-opam switch create fstar2 ocaml.5.3.0
-eval $(opam env)
-opam install --deps-only ./fstar.opam --yes
-```
-
-### Z3 not found or wrong version
-
-**Symptom**: `Could not find a suitable Z3` or `Z3 version mismatch`.
-
-**Fix**: Install the required Z3 versions and ensure they are on PATH as `z3-4.8.5`,
-`z3-4.13.3`, etc.:
-```bash
-bash FStar/.scripts/get_fstar_z3.sh "$HOME/.local/bin"
-export PATH="$HOME/.local/bin:$PATH"
-```
-
-### Stage 0 stale or corrupt
-
-**Symptom**: Stage 1 build fails with strange OCaml errors.
-
-**Fix**: Clean stage 0 and rebuild:
-```bash
-make -C stage0 clean
-make 0
-make -j$(nproc) 3
-```
-
-### Pulse build uses wrong fstar.exe
-
-**Symptom**: Pulse build fails with syntax errors or rejected code.
-
-**Cause**: An older F* from opam or a previous stage is on PATH and gets picked up
-instead of the just-built stage2/stage3.
-
-**Fix**: `make 3` handles this correctly by passing `FSTAR_EXE` explicitly. If building
-Pulse manually, always specify:
-```bash
-make -C pulse local-install FSTAR_EXE=$(pwd)/out/bin/fstar.exe
-```
-
-### KaRaMeL krmllib build fails (--cmi flag)
-
-**Symptom**: `make krmllib` fails with `Unknown option: --cmi`.
-
-**Cause**: The `--cmi` flag was removed from F* (cross-module inlining is now always on).
-The karamel submodule's `krmllib/Makefile` may still reference it.
-
-**Fix**: Remove `--cmi` from `karamel/krmllib/Makefile`. Note: `make karamel` (which
-builds only the `krml` binary) is unaffected — this only matters if you need `krmllib/.extract/`.
-
-### make clean in Pulse deletes tracked files
-
-**Symptom**: After `make -C pulse clean`, dune project files under `pulse/build/ocaml/`
-are missing.
-
-**Fix**: Restore them from git:
-```bash
-git checkout pulse/build/ocaml/
-```
+| Symptom | Fix |
+|---------|-----|
+| opam dependency conflicts | Fresh switch: `opam switch create fstar ocaml-base-compiler.5.3.0`, then `opam install --deps-only ./fstar.opam` |
+| `Could not find Z3` / wrong version | Put `z3-5.3.0` (and older versions for projects pinning them via `--z3version`) on PATH with `.scripts/get_fstar_z3.sh DIR` |
+| Strange stage-1 OCaml errors | `make -C stage0 clean && make -j$(nproc)` |
+| Pulse build picks an old `fstar.exe` | Do not put an older F* first on PATH; the top-level make passes `FSTAR_EXE` explicitly |
+| `make -C pulse clean` deleted tracked dune files | `git checkout pulse/` |
+| Project uses removed flags (`--codegen krml`, `--extract_module`, `--split_queries`, `--use_hints`, ...) | See `CHANGES.md` and the `extraction`/`fstarverifier` skills |
 
 ## Additional Resources
 
-- [F* GitHub repository](https://github.com/FStarLang/FStar)
+- [F* GitHub repository](https://github.com/FStarLang/FStar) — `INSTALL.md`, `CHANGES.md`
 - [F* tutorial](https://fstar-lang.org/tutorial/)
-- [Pulse documentation](https://github.com/FStarLang/FStar/tree/fstar2/pulse)
-- See the `krmlextraction` skill for extracting verified code to C
+- See the `projectsetup` skill for a project Makefile
+- See the `extraction` skill for extracting verified code to C/OCaml/Rust
 - See the `fstarmcp` skill for incremental typechecking via the MCP server
 
 ## Building the F* MCP Server

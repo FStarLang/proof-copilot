@@ -20,7 +20,7 @@ This skill is used when:
 Wrap the part of the program to diagnose proof failures with
 
 ```fstar
-#push-options "--log_queries --z3refresh --query_stats --split_queries always"
+#push-options "--log_queries --z3refresh --query_stats"
 let definition_to_be_debugged ...
 #pop-options
 ```
@@ -34,22 +34,25 @@ fstar.exe Module.fst
 The log messages will show the name of the .smt2 file logged for each proof obligation.
 
 Using `--z3refresh` together with `--log_queries` produces a
-self-contained `.smt2` file per query (each query starts with a fresh
-Z3 process). This is critical for isolating expensive sub-goals: each
+self-contained `.smt2` file per Z3 session (each definition starts with a
+fresh Z3 process). This is critical for isolating expensive sub-goals: each
 `.smt2` file can be profiled independently.
 
-Using `--split_queries always` decomposes compound VCs into individual
-sub-goals. This lets you identify exactly which conjunct of a
-proof obligation is expensive. Cross-reference the query number in the
-`Query-stats` output with the `.smt2` file number to map each timing
-to its isolated file.
+F* now sends each sub-goal of a VC as its own query by default (`--split_queries`
+was removed), so `Query-stats` already identifies which goal is expensive.
+Each line names its `.smt2` file, e.g.
+
+```
+(ListRev.fst(9,36-15,50)@queries-ListRev-1.smt2)	Query-stats (ListRev.rev_append_lemma, 1)	goal 2 succeeded in 0.00 seconds with fuel 2 and ifuel 1 and rlimit 5 (used rlimit 0.002)
+```
 
 ### Verify .smt2 file independently of F*
 
-Find `z3` in the path. It might be named `z3-4.13.3`, `z3-4.15.1` etc., with a version number suffix
+Use the same Z3 that F* used (default 5.3.0; the `Creating new z3proc` line in the log shows the path). Binary packages bundle it; `fstar.exe --locate_z3 5.3.0` prints its path. Source builds use `z3-5.3.0` from PATH.
 
 ```bash
-z3 queries-myquery.smt2
+Z3=$(fstar.exe --locate_z3 5.3.0)
+$Z3 queries-myquery.smt2
 ```
 
 You can add z3 options like `smt.qi.profile=true` to see which quantifiers were firing 
@@ -166,16 +169,16 @@ make -j$(nproc) OTHERFLAGS="--query_stats" 2>&1 | tee build_profile.log
 
 # 2. Find top files by SMT time
 grep -a "Query-stats" build_profile.log | grep "succeeded" \
-  | sed -n 's/(\([^(]*\)\.\(fst\|fsti\)([^)]*)).*succeeded in \([0-9]*\) milliseconds.*/\1.\2 \3/p' \
+  | sed -n 's/^(\([^(]*\.fsti\{0,1\}\)(.*succeeded in \([0-9.]*\) seconds.*/\1 \2/p' \
   | awk '{f[$1]+=$2} END {for(k in f) print f[k], k}' | sort -rn | head -20
 
 # 3. Find top individual queries
 grep -a "Query-stats" build_profile.log | grep "succeeded" \
-  | sed -n 's/.*Query-stats (\([^)]*\)).*succeeded in \([0-9]*\) milliseconds.*rlimit \([0-9]*\) (used rlimit \([0-9.]*\)).*/\2\t\4\t\3\t\1/p' \
+  | sed -n 's/.*Query-stats (\([^)]*\))\t*goal \([0-9]*\) succeeded in \([0-9.]*\) seconds.*rlimit \([0-9]*\) (used rlimit \([0-9.]*\)).*/\3\t\5\t\4\t\1 goal \2/p' \
   | sort -rn | head -20
 
 # 4. For the most expensive query, isolate it:
-#push-options "--log_queries --z3refresh --query_stats --split_queries always"
+#push-options "--log_queries --z3refresh --query_stats"
 
 # 5. Profile the isolated .smt2 file:
 z3 smt.qi.profile=true queries-Module-NNN.smt2 2> qi_profile.txt
@@ -187,7 +190,6 @@ z3 smt.qi.profile=true queries-Module-NNN.smt2 2> qi_profile.txt
 
 | Option | Effect |
 |--------|--------|
-| `--split_queries always` | Each assertion becomes its own Z3 query |
 | `--z3refresh` | Fresh Z3 process per query (no accumulated state) |
 | `--log_queries` | Write `.smt2` files for each query |
 | `--query_stats` | Print per-query timing and rlimit usage |
@@ -261,16 +263,18 @@ for subsequent proofs, causing slowness or spurious failures.
 - `#restart-solver` between key functions fixed it
 - See commit `01e2e8d` in FStarLang/AlgoStar
 
-#### Technique 3: Replace `--z3refresh` with `--split_queries always`
+#### Technique 3: Avoid blanket `--z3refresh`
 
-**Problem:** `--z3refresh` starts a new Z3 process per query (expensive);
+**Problem:** `--z3refresh` starts a new Z3 process per definition (expensive);
 proofs need high rlimit.
 
-**Solution:** `--split_queries always` decomposes VCs into smaller queries
-without the overhead of process restarts, often allowing lower rlimits.
+**Solution:** Goals are already split into separate queries by default, so
+`--z3refresh` is rarely needed for performance. Use `#restart-solver` at
+specific points instead, and factor large VCs into lemmas.
 
-**Case study (CountingSort):**
-- Switched from `--z3rlimit 800 --z3refresh` to `--z3rlimit 400 --split_queries always`
+**Case study (CountingSort, older F*):**
+- Switched from `--z3rlimit 800 --z3refresh` to `--z3rlimit 400` with per-goal
+  queries (then `--split_queries always`, now the default)
 - 50% rlimit reduction with same reliability
 - See commit `5e35796` in FStarLang/AlgoStar
 
