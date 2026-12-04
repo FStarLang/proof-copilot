@@ -8,7 +8,7 @@
 #   ./benchmarks/run_all.sh --list                 # List available tasks
 #
 # Environment:
-#   FSTAR_HOME   Path to built fstar2 checkout (required for verification)
+#   FSTAR_HOME   Path to built F* checkout (required for verification)
 #   FSTAR_EXE    Override path to fstar.exe
 #   AGENT_CMD    Command to invoke the agent (default: copilot -a fstar-copilot:fstar-coder)
 #   RESULTS_DIR  Where to write scores (default: benchmarks/_results)

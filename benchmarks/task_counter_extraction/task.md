@@ -1,6 +1,7 @@
 # Task: Verified Counter with C Extraction
 
-Build a verified counter module in Pulse and extract it to C via KaRaMeL.
+Build a verified counter module in Pulse and extract it to C with Custard
+(`fstar.exe --codegen C`).
 This exercises the full pipeline: specification, implementation, verification,
 and extraction.
 
@@ -49,8 +50,9 @@ and extraction.
 10. Mark small helpers with `inline_for_extraction`.
 11. Provide a `Makefile` with:
     - `verify` target: verifies all .fst/.fsti files
-    - `extract-c` target: extracts to C via KaRaMeL
-    - Correct `-bundle` flags to hide spec modules
+    - `extract-c` target: extracts `Counter.Impl` to C with
+      `--codegen C --custard_entry_module Counter.Impl` (spec modules must not
+      appear in the C output)
 
 ## Constraints
 

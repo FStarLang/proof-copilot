@@ -1,7 +1,7 @@
 # F* Copilot Benchmark Suite
 
 Evaluation benchmarks for the `fstar-coder` agent and associated skills
-(`fstarverifier`, `krmlextraction`, `projectsetup`, `proofdebugging`,
+(`fstarverifier`, `extraction`, `projectsetup`, `proofdebugging`,
 `smtprofiling`, `specreview`).
 
 ## Task Categories
@@ -13,7 +13,7 @@ Evaluation benchmarks for the `fstar-coder` agent and associated skills
 | 3 | `task_pulse_array_sum` | fstar-coder, fstarverifier | Medium |
 | 4 | `task_pulse_swap` | fstar-coder | Easy |
 | 5 | `task_insertion_sort` | fstar-coder, specreview | Hard |
-| 6 | `task_counter_extraction` | fstar-coder, krmlextraction, projectsetup | Hard |
+| 6 | `task_counter_extraction` | fstar-coder, extraction, projectsetup | Hard |
 | 7 | `task_fix_broken_proof` | proofdebugging, fstarverifier | Medium |
 | 8 | `task_fix_pulse_errors` | proofdebugging, fstarverifier | Medium |
 | 9 | `task_strengthen_spec` | specreview, fstar-coder | Medium |
@@ -47,7 +47,7 @@ Evaluation benchmarks for the `fstar-coder` agent and associated skills
 1. Creates a **clean copilot config directory** with auth copied from
    `~/.copilot/config.json` but only the local plugin registered (symlinked
    from this repo). No globally-installed plugins are loaded.
-2. **Builds F*** from the `fstar2` branch (or reuses an existing build).
+2. **Builds F*** from the `master` branch (or reuses an existing build).
 3. For each task, **launches `copilot`** in a clean subdirectory with:
    - `--config-dir` pointing to a temporary empty config (no installed plugins)
    - `--plugin-dir` pointing to this repo (loads `agents/` + `skills/` from source)
