@@ -9,7 +9,7 @@ BLUE='\033[0;34m'; BOLD='\033[1m'; NC='\033[0m'
 BENCH_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 FSTAR_HOME="${FSTAR_HOME:-}"
 FSTAR_EXE="${FSTAR_EXE:-${FSTAR_HOME:+$FSTAR_HOME/bin/fstar.exe}}"
-KRML_EXE="${KRML_EXE:-${FSTAR_HOME:+$FSTAR_HOME/karamel/krml}}"
+KRML_EXE="${KRML_EXE:-${FSTAR_HOME:+$FSTAR_HOME/out/bin/krml}}"
 RESULTS_DIR="${RESULTS_DIR:-$BENCH_ROOT/_results}"
 
 # ── Verification helpers ─────────────────────────────────────────────

@@ -58,7 +58,7 @@ mk_score=0
 if [ -f "$MKFILE" ]; then
     grep -qE 'verify' "$MKFILE" && mk_score=$((mk_score + 1))
     grep -qE 'extract|codegen|krml' "$MKFILE" && mk_score=$((mk_score + 2))
-    grep -qE 'bundle' "$MKFILE" && mk_score=$((mk_score + 2))
+    grep -qE 'custard_(entry|main)' "$MKFILE" && mk_score=$((mk_score + 2))
 fi
 record_score "$TASK_NAME" "makefile" "$mk_score" 5
 

@@ -112,7 +112,7 @@ else
 fi
 
 FSTAR_EXE="$FSTAR_HOME/bin/fstar.exe"
-KRML_EXE="$FSTAR_HOME/karamel/krml"
+KRML_EXE="$FSTAR_HOME/out/bin/krml"
 echo "  fstar.exe: $FSTAR_EXE"
 echo "  krml:      $KRML_EXE"
 echo ""

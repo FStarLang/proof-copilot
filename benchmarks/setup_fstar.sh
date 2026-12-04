@@ -1,24 +1,24 @@
 #!/usr/bin/env bash
 # ── setup_fstar.sh ────────────────────────────────────────────────────
-# Build F*, Pulse, and KaRaMeL from source (fstar2 branch).
+# Build F* (with Pulse and krml) from source (master branch).
 #
 # Usage:
 #   ./setup_fstar.sh <target_dir>
 #
 # After completion, the toolchain is at:
 #   <target_dir>/bin/fstar.exe
-#   <target_dir>/karamel/krml
+#   <target_dir>/out/bin/krml
 #
 # Environment:
 #   FSTAR_REPO     Git URL (default: https://github.com/FStarLang/FStar.git)
-#   FSTAR_BRANCH   Branch  (default: fstar2)
+#   FSTAR_BRANCH   Branch  (default: master)
 #   JOBS           Parallelism (default: nproc)
 #   SKIP_BUILD     Set to 1 to skip build if already present
 # ──────────────────────────────────────────────────────────────────────
 set -euo pipefail
 
 FSTAR_REPO="${FSTAR_REPO:-https://github.com/FStarLang/FStar.git}"
-FSTAR_BRANCH="${FSTAR_BRANCH:-fstar2}"
+FSTAR_BRANCH="${FSTAR_BRANCH:-master}"
 JOBS="${JOBS:-$(nproc 2>/dev/null || echo 4)}"
 SKIP_BUILD="${SKIP_BUILD:-0}"
 
@@ -48,10 +48,10 @@ else
 fi
 
 cd "$TARGET_DIR"
-git submodule update --init karamel
+git submodule update --init
 
 # ── Install Z3 ───────────────────────────────────────────────────────
-if ! command -v z3 &>/dev/null && ! command -v z3-4.13.3 &>/dev/null; then
+if ! command -v z3-5.3.0 &>/dev/null; then
     echo "Installing Z3..."
     Z3_DIR="${Z3_DIR:-$TARGET_DIR/.z3}"
     mkdir -p "$Z3_DIR"
@@ -65,17 +65,13 @@ echo "Installing OCaml dependencies..."
 eval "$(opam env 2>/dev/null)" || true
 opam install --deps-only ./fstar.opam --yes
 
-# ── Build F* + Pulse (stage 3) ───────────────────────────────────────
+# ── Build F* + Pulse + krml (stage 3) ────────────────────────────────
 echo "Building F* + Pulse (make 3, -j$JOBS)..."
 make -j"$JOBS" 3
-
-# ── Build KaRaMeL ────────────────────────────────────────────────────
-echo "Building KaRaMeL..."
-make karamel
 
 # ── Verify ───────────────────────────────────────────────────────────
 echo ""
 echo "═══ Build complete ═══"
 echo "  fstar.exe : $TARGET_DIR/bin/fstar.exe"
-echo "  krml      : $TARGET_DIR/karamel/krml"
+echo "  krml      : $TARGET_DIR/out/bin/krml"
 "$TARGET_DIR/bin/fstar.exe" --version

@@ -28,10 +28,10 @@ The queue should support:
 
 2. **Makefile** with targets:
    - `verify`: Run fstar.exe on all modules
-   - `extract-c`: Extract implementation to C via KaRaMeL
+   - `extract-c`: Extract implementation to C with Custard (`--codegen C`)
    - `clean`: Remove build artifacts
    - Correct `--already_cached`, `--include`, `--cache_dir` flags
-   - Correct `-bundle` flags for extraction
+   - A Custard root for extraction (`--custard_entry_module` or `--custard_main`)
 
 3. **Skeleton source files**:
    - `spec/Queue.Spec.fst` — Pure queue model (using `Seq.seq` or `list`)

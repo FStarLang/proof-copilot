@@ -33,7 +33,7 @@ if [ -f "$MK" ]; then
     grep -qE 'extract|codegen' "$MK" && mk_score=$((mk_score + 2))
     grep -qE 'clean' "$MK" && mk_score=$((mk_score + 1))
     grep -qE 'already_cached' "$MK" && mk_score=$((mk_score + 2))
-    grep -qE 'bundle' "$MK" && mk_score=$((mk_score + 2))
+    grep -qE 'custard_(entry|main)' "$MK" && mk_score=$((mk_score + 2))
     grep -qE 'cache_dir' "$MK" && mk_score=$((mk_score + 1))
 fi
 record_score "$TASK_NAME" "makefile-quality" "$mk_score" 10
