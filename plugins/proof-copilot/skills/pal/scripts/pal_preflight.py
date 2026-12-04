@@ -1,17 +1,27 @@
 #!/usr/bin/env python3
 """Check the PAL/F*/Z3 toolchain before spending a proof run on it.
 
-Usage: pal_preflight.py [--z3-version VERSION] [--toolchain-script PATH] [--no-fstar]
+What it does
+  A missing or wrong Z3 does not produce a clear error in PAL/Pulse proofs: trivially true goals
+  fail with "Forcing the guard failed (refl_typing_guard)" or "Failed to prove: x == x", and
+  agents then spend hours editing correct proofs. This script checks the environment in a few
+  seconds, and changes nothing:
+  1. Z3: `z3-VERSION` is on PATH when --z3-version is given; otherwise `z3` or any `z3-*`.
+     Prints the path and `--version` output.
+  2. Toolchain script (only with --toolchain-script): the project's script sources cleanly in
+     bash (a script that refuses an unpinned toolchain fails here), PAL_DIR contains a built
+     `target/release/pal`, and FSTAR_EXE, if set, exists.
+  3. SMT probe (skip with --no-fstar): F* ($FSTAR_EXE, the toolchain script's FSTAR_EXE, or
+     fstar.exe on PATH) checks a two-line module whose lemma needs the SMT solver. Success means
+     F* can reach a working Z3; a solver error is reported as an environment failure.
 
-Checks, in order:
-  1. Z3 is on PATH (`z3-VERSION` when a version is given, otherwise `z3` or any `z3-*`);
-  2. with --toolchain-script: the script sources cleanly in bash and leaves PAL_DIR (with a built
-     PAL binary) and, if set, FSTAR_EXE pointing at existing files;
-  3. F* ($FSTAR_EXE, or fstar.exe on PATH) discharges a trivial SMT goal. A missing or wrong Z3
-     makes trivially true goals fail with "Forcing the guard failed (refl_typing_guard)" or
-     "Z3 solver not found".
-Exit status 0 when every check passes. Fix the environment and rerun if anything fails; do not
-edit proofs to work around a failed preflight.
+Usage
+  pal_preflight.py [--z3-version VERSION] [--toolchain-script PATH] [--no-fstar]
+
+Output and exit status
+  One `ok`, `FAIL` (with a suggested fix) or `note` line per check, then `preflight: passed` or
+  `preflight: FAILED`. Exit status 0 when every check passes, 1 otherwise. Fix the environment and
+  rerun; do not edit proofs to work around a failed preflight.
 """
 
 from __future__ import annotations
@@ -30,6 +40,8 @@ let probe (x: int) (y: nat) : Lemma (requires x > 0) (ensures x + y > 0) = ()
 
 
 class Report:
+    """Prints one line per check and remembers whether any check failed."""
+
     def __init__(self):
         self.failed = False
 
@@ -45,10 +57,12 @@ class Report:
 
 
 def run(command, **kwargs) -> subprocess.CompletedProcess:
+    """Run a command and capture its text output."""
     return subprocess.run(command, capture_output=True, text=True, **kwargs)
 
 
 def z3(version: str | None, report: Report) -> None:
+    """Check 1: the (versioned) Z3 binary is on PATH."""
     names = [f"z3-{version}"] if version else ["z3"]
     if not version:
         names += sorted({Path(p).name for d in os.environ.get("PATH", "").split(os.pathsep) if d
@@ -66,6 +80,7 @@ def z3(version: str | None, report: Report) -> None:
 
 
 def toolchain(script: Path, report: Report) -> dict:
+    """Check 2: source the project's toolchain script and check PAL_DIR; return its FSTAR_EXE."""
     if not script.is_file():
         report.fail(f"toolchain script {script} does not exist")
         return {}
@@ -83,6 +98,7 @@ def toolchain(script: Path, report: Report) -> dict:
 
 
 def fstar(executable: str, report: Report) -> None:
+    """Check 3: F* proves a trivial lemma that needs the SMT solver."""
     if executable and not Path(executable).exists():
         report.fail(f"F* executable {executable} does not exist", "point FSTAR_EXE at an existing fstar.exe")
         return
@@ -110,6 +126,7 @@ def fstar(executable: str, report: Report) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Command-line entry point; returns 0 if every check passed."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--z3-version", help="require the versioned binary z3-VERSION")
     parser.add_argument("--toolchain-script", type=Path, help="project script that exports PAL_DIR/FSTAR_EXE")

@@ -1,16 +1,34 @@
 #!/usr/bin/env python3
 """Summarize PAL / F* output so an agent reads a page, not a log.
 
-Usage:
-  <check command> 2>&1 | pal_summarize.py -          summarize live output
-  pal_summarize.py build/run.log [--module NAME]     summarize a saved log
-  pal_summarize.py LOG --all-errors                  show every error block, not just the first per module
-  pal_summarize.py LOG --config project.json         add project signals/hints:
-      {"signals": [["label", "regex"]], "hints": [["regex", "hint", "section"]]}
+What it does
+  Verification logs are long (hundreds of KB) and agents spent much of their budget reading and
+  re-grepping them. This script reads a log (or stdin) and prints a short report:
+  1. a status line: OK (modules verified, none failing), FAILED, or NO RESULT;
+  2. the verified modules, when there are only a few;
+  3. notable signals found anywhere in the log: Z3 missing, PAL translation summary, module
+     timeouts, plus any project signals from --config;
+  4. for each failing module: the error count and codes, and the first F* error block (trimmed),
+     with the resource or predicate the prover could not establish ("cannot establish: X",
+     taken from Pulse's "Cannot prove:" goal);
+  5. hints: each failing error is matched against a table of known error patterns (first match
+     wins, specific patterns first), and the most common hints are printed with the section of
+     the `pal` skill that explains the fix.
+  A module counts as failing if it has an error block or a make "..._cache/M.checked] Error"
+  line and no later "Verified M" line.
 
-Prints: verified/failing modules, the first error block of each failing module (with the resource or
-property the prover could not establish), other harness signals, and hints that point to sections of
-the `pal` skill. Keep the full log on disk; read this summary instead of `cat`/`tail`.
+Usage
+  <check command> 2>&1 | pal_summarize.py -          summarize live output
+  pal_summarize.py build/run.log [--module NAME]     only modules whose name starts with NAME
+  pal_summarize.py LOG --all-errors                  every error block, not just the first per module
+  pal_summarize.py LOG --context-lines N             lines kept per error block (default 14)
+  pal_summarize.py LOG --config project.json         add project signals and hints:
+      {"signals": [["label", "regex"]], "hints": [["regex", "hint", "section"]]}
+      project hints are tried before the built-in ones.
+
+Exit status
+  1 if any module failed, 0 otherwise. Keep the full log on disk and open it only for the one
+  error block you are working on.
 """
 
 from __future__ import annotations
@@ -35,7 +53,7 @@ SUMMARY_LABELS = {"translation", "timing"}  # show only the last occurrence
 # (pattern on error text, hint, skill section); first match wins, so specific patterns come first
 HINTS = [
     (r"Z3 solver not found|refl_typing_guard", "if the failing goal is trivially true, check Z3 first: run pal_preflight.py", "§1 rule 1, preflight"),
-    (r"no longer bind names|no longer takes a 'returns'", "removed F* syntax: write 'with e' / 'eliminate exists x. P with e'", "§8 Syntax at the pin"),
+    (r"no longer bind names|no longer takes a 'returns'", "removed F* syntax: write 'with e' / 'eliminate exists x. P with e'", "§8 Syntax notes"),
     (r"__pal_c_assert", "'assert (' in C annotation text: use 'assert pure (P)' or 'assert P'", "§6 C annotation text"),
     (r"Expected the definition of .* to precede|Error 233|declared further down the interface", ".fst definitions must follow .fsti order (run pal_lint.py)", "§7 Vocabulary modules"),
     (r"Identifier not found: (?:\w+_pts_to\w*|ptr_\w+|slice|len|forall\+)|Module name \w+ could not be resolved|Namespace .* cannot be found",
@@ -45,8 +63,8 @@ HINTS = [
     (r"Leftover resources", "a resource is not consumed: missing post clause, release/forget, or a duplicate under another name", "§9.5 Field accesses and ownership"),
     (r"could not prove equality of[\s\S]*(?:\*\*|\bemp\b)", "slprop arguments compared up to syntax: bundle the frame in a named predicate", "§9.6 Frames, ** and emp"),
     (r"rewrite: could not prove equality|rename: could not prove", "pointer/term mismatch: bridge with one rewrite using a pure equality in scope", "§9.3 Shape bridges"),
-    (r"Cannot prove:\s*\n?\s*(?:[\w.]+\.)?struct__\w+_pts_to", "PAL focuses through the whole struct: $scattered/$gathered, _plain, or gather first", "§9.5 Field accesses and ownership"),
-    (r"Union__\w+\?|union__\w+_is_|_own_ok", "union access needs the active-arm fact and the whole union ownership", "§9.4 Unions and byte overlays"),
+    (r"Cannot prove:\s*\n?\s*(?:[\w.]+\.)?struct_\w+_pts_to", "PAL focuses through the whole struct: $scattered/$gathered, _plain, or gather first", "§9.5 Field accesses and ownership"),
+    (r"Union_\w+\?|union_\w+_is_|_own_ok", "union access needs the active-arm fact and the whole union ownership", "§9.4 Unions and byte overlays"),
     (r"unresolved uvars|check relation with uvars|\?u\d+|\(\*\?u", "Pulse could not pick a witness: name it (with x. assert ...) or supply it (introduce exists* ... with / $witness)", "§11 Existentials and witnesses"),
     (r"SMT query timed out|rlimit", "structure first (opaque predicates, smaller lemmas); profile before raising limits", "§9.7 Failing or slow VCs"),
     (r"Cannot compose computations in this divergent block", "a caller of a divergent (stt_div) fn must itself be divergent", "§12 Ghost, total and divergent effects"),
@@ -61,15 +79,18 @@ HINTS = [
 
 
 def module_of(path: str) -> str:
+    """File name of a module path from an error header."""
     return path.rsplit("/", 1)[-1]
 
 
 def demand(block: str) -> str | None:
+    """Head symbol of Pulse's unprovable goal (`Cannot prove: X ...`), unqualified."""
     match = DEMAND.search(block)
     return match.group(1).rsplit(".", 1)[-1] if match else None
 
 
 def trim(block: str, lines: int) -> str:
+    """First `lines` lines of an error block, noting how many were dropped."""
     rows = block.rstrip("\n").splitlines()
     kept = rows[:lines]
     if len(rows) > lines:
@@ -79,6 +100,7 @@ def trim(block: str, lines: int) -> str:
 
 def summarize(text: str, module: str | None = None, all_errors: bool = False, context_lines: int = 14,
               signals=None, hints=None) -> str:
+    """Build the report described in the module docstring from log `text`."""
     signals = SIGNALS + list(signals or [])
     hint_table = list(hints or []) + HINTS
     out = []
@@ -132,6 +154,7 @@ def summarize(text: str, module: str | None = None, all_errors: bool = False, co
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Command-line entry point; returns 1 if a module failed."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("log", help="log file, or - for stdin")
     parser.add_argument("--module", help="only modules whose name starts with this")

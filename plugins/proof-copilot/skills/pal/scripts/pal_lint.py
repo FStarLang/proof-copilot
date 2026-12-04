@@ -1,12 +1,41 @@
 #!/usr/bin/env python3
-"""Lint PAL annotations and hand-written F*/Pulse modules for mistakes that cost proof runs.
+r"""Lint PAL annotations and hand-written F*/Pulse modules for mistakes that cost proof runs.
 
-Usage:
-  pal_lint.py [PATH ...]          lint the given .c/.h/.fst/.fsti files (or directories)
-  pal_lint.py --git [REF]         lint files changed since REF (default HEAD) plus untracked ones
+What it does
+  Reads C sources/headers and F*/Pulse modules and reports, in milliseconds, mistakes that would
+  otherwise surface only after a PAL translation and an F* run (often minutes each). Every rule
+  comes from a failure that agents repeatedly hit while verifying real C code; the rules are
+  purely textual, so the lint needs no toolchain and changes no files.
 
-Each finding is `path:line: LEVEL CODE message`. Exit status 1 if any error was found.
-Runs in well under a second per file; use it before running PAL/F*.
+Rules for C (.c, .h). Comments and string literals are ignored. Rules PAL002-PAL004 look only
+inside Pulse text (_ghost_stmt, _inline_pulse, _include_pulse) and skip antiquotations such as
+$(e), $&(x), $type(T), $witness(..), which hold C rather than Pulse:
+  PAL001 error    A line ends with `/\`. The C preprocessor joins backslash-newline, so the
+                  conjunction becomes `/` (division) and F* reports a type error far away.
+  PAL002 error    `assert (` in ghost text. C's assert macro expands it (`__pal_c_assert`), or
+                  `with x. assert (P);` fails to parse. Use `assert pure (P)` or `assert P`.
+  PAL003 warning  `true`, `false` or `bool` in Pulse text; <stdbool.h> may turn them into 1, 0
+                  and _Bool. Pass C booleans as `$((_Bool)true)` or use a named constant.
+  PAL004 warning  A C type name (uint64_t, size_t, _Bool) in Pulse text. Use the F* type or
+                  $type(T).
+
+Rules for F*/Pulse (.fst, .fsti). Comments are ignored:
+  PAL010 error    Removed syntax: `introduce/eliminate ... with h. e` (hypothesis names are no
+                  longer bound) and `eliminate exists ... returns`.
+  PAL011 error    A .fst defines names in a different order than its .fsti declares them
+                  (F* Error 233 "Expected the definition of X to precede Y").
+  PAL012 error    A .fst uses a `module X = ...` abbreviation that only its .fsti declares;
+                  abbreviations are not inherited by the implementation.
+
+Usage
+  pal_lint.py [PATH ...]          lint the given files; directories are searched recursively
+                                  (paths containing /build/ are skipped)
+  pal_lint.py --git [REF]         lint files changed since REF (default HEAD) plus untracked files
+  pal_lint.py --errors-only ...   suppress warnings
+
+Output and exit status
+  One line per finding, `path:line: LEVEL CODE message`, and a count on stderr.
+  Exit status 1 if any error was found, 0 otherwise (warnings never fail).
 """
 
 from __future__ import annotations
@@ -41,6 +70,8 @@ ABBREV = re.compile(r"^module\s+([A-Z]\w*)\s*=\s*([\w.]+)", re.M)
 
 @dataclass
 class Finding:
+    """One lint result: location, level (error/warning), rule code and explanation."""
+
     path: Path
     line: int
     level: str
@@ -52,6 +83,7 @@ class Finding:
 
 
 def line_of(text: str, offset: int) -> int:
+    """1-based line number of a character offset."""
     return text.count("\n", 0, offset) + 1
 
 
@@ -63,6 +95,7 @@ def strip_comments_c(text: str) -> str:
 
 
 def strip_comments_fstar(text: str) -> str:
+    """Blank out F* comments ((* *) and //), preserving offsets."""
     def blank(match):
         return re.sub(r"[^\n]", " ", match.group(0))
     text = re.sub(r"\(\*.*?\*\)", blank, text, flags=re.S)
@@ -83,6 +116,7 @@ def balanced(text: str, start: int) -> int:
 
 
 def pulse_spans(code: str):
+    """Yield (macro, start, end) for the argument text of each _ghost_stmt/_inline_pulse/_include_pulse."""
     for match in re.finditer(r"\b(" + "|".join(PULSE_SPANS) + r")\s*\(", code):
         open_paren = match.end() - 1
         yield match.group(1), open_paren + 1, balanced(code, open_paren) - 1
@@ -103,6 +137,7 @@ def without_antiquotes(span: str) -> str:
 
 
 def lint_c(path: Path, text: str) -> list[Finding]:
+    """Apply rules PAL001-PAL004 to a C source or header."""
     findings = []
     code = strip_comments_c(text)
     for number, line in enumerate(code.splitlines(), 1):
@@ -130,6 +165,7 @@ def lint_c(path: Path, text: str) -> list[Finding]:
 
 
 def ordered_names(pattern: re.Pattern, text: str) -> list[tuple[str, int]]:
+    """First occurrence of each name matched by `pattern`, in file order."""
     seen, result = set(), []
     for match in pattern.finditer(text):
         if match.group(1) not in seen:
@@ -139,6 +175,7 @@ def ordered_names(pattern: re.Pattern, text: str) -> list[tuple[str, int]]:
 
 
 def lint_fstar(path: Path, text: str) -> list[Finding]:
+    """Apply PAL010 to an F* module, and PAL011/PAL012 when a .fst has a sibling .fsti."""
     findings = []
     code = strip_comments_fstar(text)
     for pattern, message in REMOVED:
@@ -152,6 +189,7 @@ def lint_fstar(path: Path, text: str) -> list[Finding]:
 
 
 def lint_pair(path: Path, code: str, interface: Path) -> list[Finding]:
+    """Compare a .fst with its .fsti: definition order (PAL011) and abbreviations (PAL012)."""
     findings = []
     icode = strip_comments_fstar(interface.read_text(errors="replace"))
     declared = [name for name, _ in ordered_names(FSTI_DECL, icode)]
@@ -175,6 +213,7 @@ def lint_pair(path: Path, code: str, interface: Path) -> list[Finding]:
 
 
 def lint(path: Path) -> list[Finding]:
+    """Lint one file according to its suffix; other suffixes are ignored."""
     try:
         text = path.read_text(errors="replace")
     except OSError as error:
@@ -187,6 +226,7 @@ def lint(path: Path) -> list[Finding]:
 
 
 def changed_files(ref: str) -> list[Path]:
+    """C and F* files changed since `ref` in the current git repository, plus untracked ones."""
     def git(*args):
         return subprocess.run(["git", *args], capture_output=True, text=True, check=True).stdout.split("\0")
     root = Path(subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=True, text=True,
@@ -197,6 +237,7 @@ def changed_files(ref: str) -> list[Path]:
 
 
 def expand(paths: list[str]) -> list[Path]:
+    """Files from the command line; directories are searched recursively, skipping build output."""
     result = []
     for item in paths:
         path = Path(item)
@@ -209,6 +250,7 @@ def expand(paths: list[str]) -> list[Path]:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Command-line entry point; returns the exit status."""
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("paths", nargs="*")
     parser.add_argument("--git", nargs="?", const="HEAD", metavar="REF", help="lint files changed since REF")

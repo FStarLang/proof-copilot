@@ -26,6 +26,7 @@ The helper scripts are in this skill's own `scripts/` directory (Python 3, no de
 | Before every check | `$SKILL_DIR/scripts/pal_lint.py --git` (files changed since HEAD, plus untracked) |
 | After every check | `<check command> 2>&1 \| tee build/run.log \| $SKILL_DIR/scripts/pal_summarize.py -` |
 | A check failed | Find the error text in §15, then read the section it names |
+| You need an idiom you have not used before | Find its worked example in PAL's `test/` directory (`ls $PAL_DIR/test`, then `grep -rl '<annotation>' $PAL_DIR/test`); this skill names the most useful ones |
 
 ## 1. Working efficiently
 
@@ -60,17 +61,30 @@ and docs, waiting, and repeating runs, far more than writing proofs.
 
 ## 2. Toolchain, memory model and files
 
-- **PAL** (`$PAL_DIR/target/release/pal`) parses annotated C and emits one F\* module per
+- **PAL** (`$PAL_DIR/target/release/pal`; the PAL repo is usually a sibling clone, not a
+  submodule, so set `PAL_DIR` before any make or verify command) parses annotated C and emits one F\* module per
   declaration: `Func_X.fst`/`.fsti` per function (`Func___pal_tu_<hash>_X` for a static function
   in a partially translated unit), `Struct_X.fst`, `Union_X.fst`, `Global_X.fst`, `Funcptr_X.fst`,
   `Let_X.fst`/`Type_X.fst`, and `TranslationErrors.fst`, which fails if PAL reported any
   translation error.
 - **Palow memory model.** Memory is bytes at addresses and every C pointer is a `ptr`.
   Ownership is a typed points-to per C type: `uint32_t_pts_to p perm v`,
-  `struct__X_pts_to p perm v`, `union__X_pts_to …`, `array_pts_to …`, `ptr_pts_to`, and
+  `struct_X_pts_to p perm v`, `union_X_pts_to …`, `array_pts_to …`, `ptr_pts_to`, and
   `*_pts_to_uninit` for uninitialised storage. The library is `pulse/Pulse.Lib.C.Palow*.fst{,i}`
   (`Palow`, `Ptr`, `Scalar`, `Bytes`, `CTypes`, `Overlay`, `Pun`, …). PAL's `palow.md` is the
   design document: search it for a name, don't read it end to end.
+- **Generated vocabulary** (build your predicates from it):
+  - `Struct_X.fst` has the record `struct_X` (one `fld_<name>` per field; a tag `_X` gives
+    `struct__X`), its layout (`struct_X_sizeof`, `_alignof`, `_offsetof_f`),
+    `struct_X_pts_to a perm v` / `_pts_to_uninit`, and the ghost steps between the whole and its
+    fields (`focus_f`/`unfocus_f`, `scatter`/`gather`, `claim_uninit`). A struct with owned
+    pointer fields also gets `struct_X_own v p o` (`o : struct_X_own_spec`) for what those
+    pointers reach.
+  - `Union_X.fst` is the same with one view per member. `Global_X.fst` has the address
+    `addr_var_X`, the value if immutable, and how to acquire permission. `Funcptr_X.fst` has the
+    wrapper `func_X__fp`.
+  - Pointer helpers: `is_null`, `p +! n`, and `unless_null p P` (`P` holds unless `p` is null).
+  - `doc/internals.md` (Output Structure) in the PAL repo lists the full layout.
 - **Pulse** (`#lang-pulse`) does all ownership reasoning; pure mathematics is plain F\*.
 - **Never edit generated files.** Change the C annotation or a helper module instead.
 - **Helper modules** are hand-written `Helpers_<Module>.fsti` plus a checked `.fst` (or your
@@ -86,7 +100,7 @@ and docs, waiting, and repeating runs, far more than writing proofs.
 | `val_X` / `val_X'` | erased value behind pointer parameter `X` at entry / exit |
 | `perm_X`, `own_X` | permission of a `const` parameter; `struct_T_own_spec` of what its pointers reach |
 | `ret_X` | result of `X` in its `ensures` |
-| `struct__X`, `fld_f` | record for `struct X` and its field `f` |
+| `struct_X`, `fld_f` | record for `struct X` and its field `f` |
 | `func_X` | generated Pulse `fn` for C function `X` |
 | `_vN`, `_bN`, `tmpN_*`, `_val_X'N`, `_inv_X` | PAL's internal names; they shift when the C changes, so never refer to them |
 
@@ -99,13 +113,22 @@ $PAL_DIR/target/release/pal -I <include-dirs> --outdir build/pal-core src/<file>
 # Check one module through the dependency-aware makefile (same cache as the full build)
 make -f scripts/verify.mk build/pal-core/_cache/Func_<Name>.fst.checked
 
-# Full translate + verify; -k continues past the first failing module
-make            # or: make -k
+# Or check one module directly with F*
+fstar.exe --cache_checked_modules --cache_dir build/pal-core/_cache \
+  --already_cached Prims,FStar,Pulse.Nolib,Pulse.Class,Pulse.Lib,PulseCore \
+  --include build/pal-core --include <proofs-dir> build/pal-core/Func_<Name>.fst
+
+# Translation only; full translate + verify (-k continues past the first failing module)
+make translate
+make            # or: make -j$(nproc) verify; make -k
 ```
 
-- **Iterate on one module:** translate, delete that module's `.checked` file, check it alone.
-  After editing a helper `.fst`, also delete the `.checked` files of the modules that use it, or
-  a stale cache will hide your change.
+- **Iterate on one module:** edit the C or a helper, `make translate` (PAL re-runs only when a
+  tracked C file changed; `touch` it to force), delete that module's `.checked` file, and check
+  it alone. After editing a helper `.fst`, also delete the `.checked` files of the modules that
+  use it, or a stale cache will hide your change.
+- Some F\* wrappers accept only one file per call when `--ext fly_deps` is on; check files one
+  call at a time.
 - `--palow-permissive` turns translation errors into comments. Use it to survey everything PAL
   cannot translate, then report those constructs before you start proving.
 - Many projects wrap these commands in their own scripts (incremental runs over a pre-checked
@@ -115,8 +138,11 @@ make            # or: make -k
 
 ## 4. Workflow and ground rules
 
-1. Understand the C and the target property: memory safety only, or a functional contract.
-2. Translate first, then read the generated `Func_X.fst`/`.fsti` for your target. The annotation
+1. Understand the C and the target property: memory safety only, or a functional contract. Ask
+   the user if that is unclear.
+2. Translate first. PAL never silently weakens a contract: anything it cannot translate
+   faithfully is an error naming the construct. Report those constructs to the user before you
+   start proving. Then read the generated `Func_X.fst`/`.fsti` for your target. The annotation
    is short, but the generated F\* is what Pulse checks.
 3. Start from the easiest entry point. For functions over complex structs or unions, settle the
    data invariants first. Start with the simplest spec and strengthen it step by step.
@@ -146,11 +172,15 @@ Ground rules:
   - `_consumes`: required, not returned.
   - `_out`: needs only uninitialised storage and returns it initialised.
   - `const T *`: any permission, preserved.
-  - `_plain`: no ownership at all; you write it yourself with `_requires`/`_ensures`/`_preserves`.
+  - `_plain`: no ownership at all; you write it yourself with `_requires`/`_ensures`/`_preserves`,
+    e.g. `_preserves(_inline_pulse(int32_t_pts_to $(q) 1.0R 0l))`.
   - `_nullable`: wraps the ownership in `unless_null p (…)`.
   - `_allocated`: adds `freeable`.
 - **Put `_plain` (and other argument modes) on both the declaration and the definition.**
   A mismatch silently gives the default contract.
+- Examples in PAL's `test/`: `arrayptrs`, `array_test` (arrays), `out_param` (`_out`),
+  `refine_typedef_pred` (`_plain`). The reference is "Annotating function arguments" in
+  `pal_surface_syntax.md`.
 
 ### 5.2 Spec terms are typed without the `requires`
 
@@ -180,7 +210,9 @@ callee you write a contract for, ask:
 
 When a caller can't prove something about a callee's result, the fix is almost always in the
 callee's contract. Callers see only the callee's `.fsti`. Strengthen the callee's `_ensures` and
-re-verify the callee, or weaken an over-strong `_requires`. Iterate at that boundary.
+re-verify the callee, or weaken an over-strong `_requires`. If the strengthened callee now fails,
+you asked for more than the code provides; weaken it back to what is true. Iterate at that
+boundary: change one clause, re-check the callee alone, then the caller.
 
 ### 5.4 Constants, integer promotion and enums
 
@@ -195,12 +227,17 @@ re-verify the callee, or weaken an over-strong `_requires`. Iterate at that boun
 ### 5.5 Data invariants
 
 Find the strongest property every function maintains, then split it into a pure part and an
-ownership part. Attach it with `_refine` (see "Refinements for data types" in
-`pal_surface_syntax.md`):
+ownership part. Define the parts separately and combine them in one slprop. Attach it with the
+`_refine` family (`_refine`, `_refine_always`, `_refine_uninit`, `_refine_value`; see
+"Refinements for data types" in `pal_surface_syntax.md` for where each fires, and `test/refine_typedef_pred`,
+`test/refine_always`):
 
-- A pure refinement on a field becomes part of the field's type, and every write must prove it.
+- A pure refinement on a field (`_refine(this > 0) int32_t n;`) becomes part of the field's
+  type, and every write must prove it.
 - An ownership refinement on a field is stated in the contract of every function whose
-  parameter or result is (or points at) the struct.
+  parameter or result is (or points at) the struct. A function-pointer field refined with its
+  own `Pulse.Lib.C.Palow.FnPtr.is_valid $(this) …` makes a dispatch table callable
+  (`test/fnptr_spec`, `test/ghost_fnptr`).
 - A refinement on the struct or typedef is re-attached at every use site.
 
 ## 6. C annotation text goes through the C preprocessor
@@ -231,7 +268,7 @@ open Pulse.Lib.C.Palow.Scalar      // scalar pts_to (uint32_t_pts_to, ...)
 open Pulse.Lib.C.Palow.Bytes       // only if you need bytes/len/slices
 module SZ = FStar.SizeT
 // generated modules by abbreviation, e.g.:
-// module C = Struct__container
+// module C = Struct_container
 ```
 
 - **Repeat in the `.fst` every `open` and `module X = …` the `.fst` uses.** Abbreviations in
@@ -249,13 +286,23 @@ module SZ = FStar.SizeT
   `obj->Count` fails with Error 228, because the opaque predicate hides the `pts_to` it needs:
 
   ```fstar
-  let container_inv (a: ptr) (v: struct__container) (s: Seq.seq struct__elem) : slprop =
-    struct__container_pts_to a 1.0R v ** array_pts_to … v.fld_Elems 1.0R s ** pure (…)
+  let container_inv (a: ptr) (v: struct_container) (s: Seq.seq struct_elem) : slprop =
+    struct_container_pts_to a 1.0R v ** array_pts_to … v.fld_Elems 1.0R s ** pure (…)
   ghost fn container_inv_unfold (a: ptr) (#v: _) (#s: _)
     requires container_inv a v s
-    ensures  struct__container_pts_to a 1.0R v ** array_pts_to … v.fld_Elems 1.0R s ** pure (…)
+    ensures  struct_container_pts_to a 1.0R v ** array_pts_to … v.fld_Elems 1.0R s ** pure (…)
   { unfold (container_inv a v s) }
+  ghost fn container_inv_fold (a: ptr) (#v: _) (#s: _)
+    requires struct_container_pts_to a 1.0R v ** array_pts_to … v.fld_Elems 1.0R s ** pure (…)
+    ensures  container_inv a v s
+  { fold (container_inv a v s) }
   ```
+
+  Auto-unfolding everything can slow the matcher or make proofs harder to steer; then keep the
+  predicate folded and unfold it explicitly where needed.
+- **`[@@pulse_intro]`** on your own helper lemma makes Pulse apply it automatically. This is
+  handy for a recurring bridge, but use it sparingly: many auto-intro lemmas slow the matcher
+  and can fire where you don't expect.
 
 - **Make bit, byte and wide predicates opaque by default** (`[@@"opaque_to_smt"]` with reveal
   lemmas, or an abstract `val` with intro/elim lemmas). Transparent ones unfold into every query
@@ -265,9 +312,10 @@ module SZ = FStar.SizeT
 - Prefer a helper module to large `_inline_pulse(…)` blobs in the C. It is easier to edit,
   reuse and re-check.
 
-## 8. Version notes
+## 8. Syntax notes
 
-Checked against PAL `61c7ce6` and F\* `1b731b6` (November 2026):
+PAL and F\* syntax evolves. When an example here does not parse, the PAL checkout's
+`doc/pal_surface_syntax.md` and the errors from your F\* are the authority.
 
 - `introduce` and `eliminate` no longer bind hypothesis names. Write `with e`, not `with h. e`.
   `eliminate exists x. P with e` takes no `returns` clause.
@@ -275,13 +323,13 @@ Checked against PAL `61c7ce6` and F\* `1b731b6` (November 2026):
   `unfold (P args)` with arguments; `rewrite P as Q`; `rewrite each a as b`; `with x. assert P;`;
   `introduce exists* x. P with w;`.
 - In C annotation text, see §6 (`assert pure`, no outer parentheses after `with x. assert`).
-- Newer PAL versions add `_trigger` on contract quantifiers and `$released`. Check your PAL's
-  `pal_surface_syntax.md` before using them.
+- Contract quantifiers take explicit triggers: `_forall(size_t b, _trigger(_BIT(b)), …)` (§9.7).
 
 ## 9. Progressing the proof
 
-Help Pulse by applying lemmas and ghost fns in `_ghost_stmt(…)`, adding `assert`s, and doing
-explicit rewrites. Often the fastest way is to experiment in a scratch copy of the generated
+Help Pulse by applying lemmas and ghost fns in `_ghost_stmt(…)` (and ghost arguments with
+`_ghost_arg`; see "Ghost code" in `pal_surface_syntax.md`), adding `assert`s, and doing
+explicit rewrites (`_ghost_stmt(rewrite x as y)`). Often the fastest way is to experiment in a scratch copy of the generated
 `.fst` until the step works, then move the step into a `_ghost_stmt`.
 
 ### 9.1 Antiquotation (inside `_inline_pulse` / `_ghost_stmt`)
@@ -292,8 +340,13 @@ explicit rewrites. Often the fastest way is to experiment in a scratch copy of t
 - `$unfold(T) $(p)` / `$fold(T) $(p)`: open or close a struct into its fields. Rarely needed,
   because PAL focuses fields itself.
 - `$scattered(struct T) $(p)` / `$gathered(struct T) $(p)`: tell PAL that your ghost code took
-  the object apart or put it back. `$written(struct T::f) $(p)`: after `$scattered`, field `f`
-  holds a value, so it is read by address.
+  the object apart or put it back (`test/nested_scatter`). `$written(struct T::f) $(p)`: after
+  `$scattered`, field `f` holds a value, so it is read by address.
+- `$released(struct T) $(p)`: the other close. Your ghost step gave the written fields' values
+  up and gathered the storage back (for example to pass it on as raw bytes), so PAL forgets the
+  object and emits nothing. `$unfold-uninit` names an uninitialised object (or a `_plain` pointer
+  local set to an element's address) that the body then fills field by field
+  (`test/native_struct_elem_literal`).
 - `$witness (hide …)`, immediately before a call: the ghost arguments of the callee's contract
   (§11).
 
@@ -325,6 +378,8 @@ cases:
   vs a helper's indexer). Restate your contract in PAL's form, or bridge it with one rewrite.
 - A `let`-bound ghost projection is not used by the matcher. Name the value with
   `with x. assert P;` instead of `let`.
+- A cast (`(T *)p`) is the same address under a new name. Move the ownership over with
+  `with v. rewrite (T_pts_to $(p) 1.0R v) as (T_pts_to $(q) 1.0R v)` (`test/void_pointer`).
 
 Write the bridge as one small ghost fn with a single `rewrite` (schematic; `p` is your
 predicate):
@@ -343,7 +398,7 @@ directly instead, so its precondition names what Pulse needs.
 
 PAL models a C union as a byte overlay with one arm per member.
 
-- Reading a member needs the **active-arm discriminator** (`Union__X_Y? v`, `union__X_is_Y`) and
+- Reading a member needs the **active-arm discriminator** (`Union_X_Y? v`, `union_X_is_Y`) and
   the whole union's `pts_to`, plus `…_own_ok` for owned pointer members. Require the
   discriminator in the contract (§5.3), and use the union's `own_scatter`/`own_gather` steps for
   `own_ok`.
@@ -355,14 +410,15 @@ PAL models a C union as a byte overlay with one arm per member.
 ### 9.5 Field accesses and ownership
 
 A field access `s->f` compiles to a focus on the field, the read or write, and an unfocus. **PAL
-focuses through the whole struct.** It therefore needs `struct__X_pts_to s …` even if you hold
+focuses through the whole struct.** It therefore needs `struct_X_pts_to s …` even if you hold
 only the field's cell; the symptom is
-`Error 228 … Cannot prove: struct__X_pts_to var_S ?u ?u` with field cells in the context. Options:
+`Error 228 … Cannot prove: struct_X_pts_to var_S ?u ?u` with field cells in the context. Options:
 
 - Keep the struct whole (gather before the access); or
 - after your own ghost step splits it, tell PAL with `$scattered(struct X) $(s)`, then
-  `$written(struct X::f) $(s)` for fields you initialised, and `$gathered` when you put it back
-  (check that your PAL version honours `$scattered` on locals);
+  `$written(struct X::f) $(s)` for fields you initialised, and `$gathered` when you put it back.
+  If your step instead gave the field values up and gathered the raw storage (for example to
+  pass it on as bytes), close with `$released(struct X) $(s)`; PAL then forgets the object;
 - for parameters, use `_plain` (§5.1) and state the field-level ownership yourself, in
   PAL's raw `+! offsetof` form.
 
@@ -383,11 +439,20 @@ a neutral frame.
   name, or a quantifier with a bad pattern. Make wide predicates opaque (§7), add intermediate
   `assert pure` facts, split the proof into smaller lemmas, and exclude irrelevant facts with
   `--using_facts_from`.
+- **Quantifier triggers:** a `_forall`/`_exists` without `_trigger` leaves the pattern to the
+  solver, which often picks `SizeT.v i` and fires on every `size_t` in the context. If the body
+  introduces a fresh `_exists` per instance, that is a matching loop. Name the term the proof
+  goes through: `_forall(size_t b, _trigger(_BIT(b)), …)`, `_trigger(a[k])`.
 - **Flaky** (passes on retry, with another seed, or before an unrelated change): the proof is
-  near its limit. Stabilise it now; don't rely on retries.
+  near its limit, usually because of an under-constrained quantifier or a fragile trigger.
+  Measure with `--quake 5` (or `--retry`), then stabilise it now: name intermediate facts with
+  `assert pure`, pin equality types, or make a hot slprop opaque. Don't rely on retries.
 - **Budgets:** prefer a per-module `--z3rlimit_factor` to a global bump, and keep it as low as
   still passes. `--z3rlimit` does not bound wall time, because a matching loop can run for hours.
-  A module that takes minutes needs splitting.
+  Cap single queries with `--z3cliopt timeout=<ms>` (PAL's `test/verify.mk` takes
+  `Z3_TIMEOUT_MS=<ms>`), so a loop fails fast as an ordinary Error 19 timeout. The cap applies
+  per check-sat (fuel retries multiply it) and depends on machine load, so it is a safety net,
+  not a proof budget. A module that takes minutes needs splitting.
 - Profile with `--query_stats` before changing limits (see the `smtprofiling` and
   `proofdebugging` skills).
 
@@ -395,17 +460,50 @@ a neutral frame.
 
 - **Loops.** PAL writes the ownership frame of the invariant (one existential per live local
   and per parameter pointee). Usually `_invariant(...)` needs only the pure facts
-  (`_invariant(i <= n && acc == i * y)`). Add ownership PAL does not generate as an slprop
-  invariant: `_invariant(_inline_pulse(Helpers_X.loop_inv $(obj) $(i)))`.
+  (`_invariant(i <= n && acc == i * y)`); C names in it are read as their bound values, and
+  `_live(x)` is unnecessary. Add ownership PAL does not generate as an slprop
+  invariant: `_invariant(_inline_pulse(Helpers_X.loop_inv $(obj) $(i)))`. Use `` $`name `` for an
+  existential the invariant should quantify. See "Loop invariants" in `pal_surface_syntax.md`
+  and `test/do_while`, `test/for_loop`, `test/break_continue`, `test/arrayptrs`.
 - **`break`.** The invariant must hold at the `break` itself, so fold your helper predicates just
-  before it. A loop `_ensures` is a pure fact about the exit.
+  before it. A loop `_ensures` is a pure fact about the exit. Without a `break`, Pulse knows
+  `!cond` at the exit. With one, and no nested loop, PAL mirrors the locals the `_ensures` names
+  in ghost references and proves it at each `break`; with a nested loop, the `_ensures` must
+  follow from the invariant. A `break`/`continue` that would skip releasing a local declared
+  inside the body is untranslatable, so declare such locals outside the loop.
+- **Walking a pointer through an array** (`for (; *s; s++)`, `*d++ = *s++`) works on `_array`
+  parameters and locals copied from them. PAL keeps the ownership at the base; you state the
+  bounds, e.g. `_invariant(s - _old(s) < _old(s)._length)`. In a contract `p - q` counts
+  elements, and `p[k]`, `p._length` are relative to where `p` points (`test/array_pointer_walk`).
+  A walked pointer or `base + i` passed to an `_array` parameter lends the suffix from there
+  (`test/array_walk_lend`).
+- **Bytes and words.** `_array void *dest` is an array of `unsigned char`; read it in contracts
+  as `((unsigned char *)dest)[k]` (`test/array_void_bytes`). A word access through a byte array
+  (`*(uint32_t *)(s + 4) = v`) reads or writes `W` elements as one little-endian integer; state
+  `pos + W <= length` and the alignment. An aligned read past the end (as in `strlen`) needs the
+  trusted `_pal_overread` on the word pointer (`test/array_word_access`).
+- **`weak_alias(old, new)`** gives `new` the contract of `old`, or checks `old` against `new`'s
+  contract when only `new` has one.
 - **Fold a non-strict counter invariant after the increment**
   (`i++; _ghost_stmt(Helpers_X.loop_inv_fold $(obj) $(i));`). Folding before it loses the
   `i < len` fact from the loop condition.
 - **`if` joins forget what an arm computed.** Pulse joins the two arms by location and keeps
   only what both arms say. State what the code after the `if` needs as an `_ensures` on the `if`
-  (pure facts, or ownership with `$&(x)` naming slots). Give both arms the same predicate shapes
-  (fold the same helper with the same arguments at the end of each).
+  (pure facts, or ownership with `$&(x)` naming slots). Locals neither arm writes keep their
+  values and facts. Give both arms the same predicate shapes (fold the same helper with the
+  same arguments at the end of each).
+- **An ownership `_ensures` on an `if` is the join.** Use one when the arms establish ownership
+  in different words, e.g. a function-pointer local assigned a different callee in each arm. PAL
+  frames every live slot your clause does not name by address (`$&(x)`; `$(x)` is only a read):
+
+  ```c
+  if (use_fast)
+      _ensures(_inline_pulse(exists* f. ptr_pts_to $&(op) 1.0R f **
+                 Pulse.Lib.C.Palow.FnPtr.is_valid f true My_spec.pre My_spec.post))
+  { op = fast_op; } else { op = slow_op; }
+  ```
+
+- An `if` whose condition is a call is fine: PAL binds the call to a name first.
 - An `Error 228` whose goal is `match cond with | true -> … | false -> …` means your helper
   took different arguments in the two arms.
 - **Don't put a ghost statement between a call and the `if` that tests its result.** PAL then
@@ -424,7 +522,24 @@ Pulse introduces `exists*` by guessing witnesses with uvars. When the guess fail
 - **Name a witness** from the context with `with w. assert (p w);` in a helper module, or
   `_ghost_stmt(with w. assert p w;)` in C (§6).
 - **Supply the witness** with `introduce exists* x. p x with w;`. Do this before an early
-  `return` whose post is `if is_null ret then … else …`, so the `if` can reduce.
+  `return` whose post is `if is_null ret then … else …`, so the `if` can reduce:
+
+  ```c
+  _ghost_stmt(introduce exists* (val_post: Helpers_X.obj_spec).
+                (if is_null null then Helpers_X.obj_inv $(obj) 1.0R val_post
+                                      ** pure (val_post == reveal val_obj)
+                 else <success>)
+              with (reveal val_obj));
+  return NULL;
+  ```
+
+  In the caller, eliminate such a disjunctive post with one ghost helper per arm. When the
+  contract is just "ownership unless null", use `_nullable` instead; it comes with the
+  elimination steps.
+- **Re-package a context existential as a goal existential:**
+  `with v. assert q v; introduce exists* x. p x with v;` (for example a call's
+  `exists* v. q v` versus the enclosing function's `exists* x. p x`).
+- Examples: `test/return_ghost`, `test/ghost_arg`.
 - **Keep witnesses where the matcher can see them.** Move an existential that only occurs inside
   a pure fact into `pure (exists x. …)`. Remove ghost-fn implicits that its spatial `requires`
   does not determine.
@@ -456,11 +571,11 @@ Pulse introduces `exists*` by guessing witnesses with uvars. When the guess fail
 
 - `_out` asks for `T_pts_to_uninit p` and returns `T_pts_to p`. On failure paths, say what the
   output holds; a default "initialised on all paths" claim is often false.
-- Some PAL versions don't bind `val_X'` for `void` functions with `_Out_` parameters
-  (`Identifier not found: val_X'`). They also don't treat compound-literal or uninitialised member
-  stores as initialising writes. State the out cell existentially, use a conditional
-  initialised/uninitialised predicate, or `_plain` the out struct and write its contract
-  yourself.
+- If a contract on a `void` function with an `_out` parameter fails with
+  `Identifier not found: val_X'`, or a compound-literal or member-by-member store into
+  uninitialised storage is not counted as initialising it, don't fight the generator. State the
+  out cell existentially, use a conditional initialised/uninitialised predicate, or `_plain` the
+  out struct and write its contract yourself.
 
 ## 14. Function pointers
 
@@ -486,11 +601,11 @@ Find the first line of the error (or the `pal_summarize.py` hint), then read the
 | Module not found / body not translated | The project's manifest does not select the body | §3 |
 | `Error 339`; `unresolved uvars`; `Cannot prove … ?u` | Witness not inferable | §11 |
 | `Cannot prove: match … with \| true -> …` | Different shapes in the two arms, or a witness needed before an early return | §10, §11 |
-| `Error 228 … Cannot prove: struct__X_pts_to` with field cells in the context | PAL focuses through the whole struct | §9.5 |
+| `Error 228 … Cannot prove: struct_X_pts_to` with field cells in the context | PAL focuses through the whole struct | §9.5 |
 | `Leftover resources: …` | Unconsumed resource or duplicate under another name | §9.5, §9.3 |
 | `rewrite: could not prove equality of` | Two names for one thing; union eta | §9.3, §9.4 |
 | `could not prove equality of … ** … emp`, timing out | Frame compared as an argument | §9.6 |
-| `Union__X_Y? …`; `union__X_is_Y`; `…_own_ok` | Active union arm not known | §9.4, §5.3 |
+| `Union_X_Y? …`; `union_X_is_Y`; `…_own_ok` | Active union arm not known | §9.4, §5.3 |
 | `~(var_X == null)`; whole-struct ownership demanded by a getter | Weak callee contract | §5.3 |
 | `SizeT.fits`, `… - 1 >= 0`, `Seq.length` in an `ensures` | Spec term typed without `requires` | §5.2 |
 | SMT timeout on masks, shifts, enum constants | Integer promotion and folded constants | §5.4 |

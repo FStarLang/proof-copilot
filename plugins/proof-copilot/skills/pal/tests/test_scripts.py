@@ -125,7 +125,7 @@ Verified Struct_x.fst (3s)
 * Error 228 at /w/build/pal-core/Func_f.fst(40,2-40,9):
   - Tactic failed
   - Cannot prove:
-      Struct_x.struct__x_pts_to var_S
+      Struct_x.struct_x_pts_to var_S
         (*?u12*)_
   - In the context:
       uint32_t_pts_to (var_S +! offsetof_Count) 1.0R c
@@ -139,12 +139,12 @@ class Summarize(unittest.TestCase):
         summary = pal_summarize.summarize(FAILING_LOG)
         self.assertTrue(summary.startswith("status: FAILED; verified 1 module(s); failing 1"))
         self.assertIn("== Func_f.fst: 1 error(s)", summary)
-        self.assertIn("cannot establish: struct__x_pts_to", summary)
+        self.assertIn("cannot establish: struct_x_pts_to", summary)
         self.assertIn("§9.5", summary)
 
     def test_config_adds_project_signals_and_hints(self):
         signals = [("negatives", pal_summarize.re.compile(r"negatives: .*"))]
-        hints = [(r"Cannot prove:\s*\n?\s*(?:[\w.]+\.)?struct__x_pts_to", "project hint", "project doc")]
+        hints = [(r"Cannot prove:\s*\n?\s*(?:[\w.]+\.)?struct_x_pts_to", "project hint", "project doc")]
         summary = pal_summarize.summarize(FAILING_LOG, signals=signals, hints=hints)
         self.assertIn("negatives: negatives: zero: 5 control(s) rejected", summary)
         self.assertIn("[project doc] project hint", summary)
