@@ -12,151 +12,135 @@ This skill is used when:
 - Organizing spec vs implementation modules
 - Adding OCaml or C testing to a verification project
 
-For building the F*/Pulse/KaRaMeL toolchain itself, see the `sourcebuild` skill.
-This skill assumes the toolchain is already built.
+For installing or building F*/Pulse itself, see the `sourcebuild` skill.
+This skill assumes `fstar.exe` is on PATH.
 
 ## Project Directory Layout
 
 ```
 myproject/
-├── tools/
-│   └── FStar/              # fstar2 checkout (gitignored)
 ├── src/
-│   ├── spec/               # Pure specifications
-│   │   ├── Types.fst       # Abstract types (may use int, nat, Seq, list)
-│   │   └── Spec.fst        # Pure reference implementation
-│   └── impl/               # Verified implementations
-│       ├── LowTypes.fst    # Machine-width types (UInt64.t, etc.)
-│       ├── LowTypes.fsti   # Interface: controls extraction
-│       ├── Helpers.fst      # inline_for_extraction utilities
-│       ├── Helpers.fsti
-│       ├── Impl.fst        # Main implementation (#lang-pulse)
-│       └── Impl.fsti       # Public API for extraction
+│   ├── spec/                     # Pure specifications
+│   │   └── MyProject.Spec.fst    # May use int, nat, Seq, list
+│   └── impl/                     # Verified implementations
+│       ├── MyProject.Impl.fsti   # Public API: decides what is public in C
+│       └── MyProject.Impl.fst    # Implementation (#lang-pulse)
 ├── test/
-│   ├── Test.Spec.fst       # OCaml spec tests
-│   └── test_impl.c         # C tests for extracted code
-├── snapshot/               # Committed extraction baseline
-│   ├── Output.c
-│   ├── Output.h
-│   └── Makefile            # Standalone build (no F* needed)
-├── _cache/                 # Gitignored: .checked files
-├── _output/                # Gitignored: .krml files
-├── _extract/               # Gitignored: generated .c/.h
-├── setup.sh                # Builds toolchain (see sourcebuild skill)
+│   ├── MyProject.Test.fst        # Spec tests, extracted to OCaml
+│   └── test_impl.c               # C tests for extracted code
+├── snapshot/                     # Committed extraction baseline (optional)
+├── _cache/                       # Gitignored: .checked files
+├── _out/                         # Gitignored: generated .c/.h/.ml
 ├── Makefile
 └── .gitignore
 ```
 
+Use `fstar.exe` from PATH (install with
+`curl -fsSL https://aka.ms/install-fstar | bash -s -- --nightly`); see
+`sourcebuild` for a source build. Module file names must match module names
+(`MyProject.Impl.fst` declares `module MyProject.Impl`).
+
 ## .gitignore
 
 ```
-tools/FStar
 _cache/
-_output/
-_extract/
-*.krml
+_out/
 .depend
 ```
 
 ## Makefile Template
 
+Tested with the F* nightly (Custard extraction). Verification is a plain,
+parallel, incremental `make -j`: one F* process per file, driven by
+`fstar.exe --dep full`. Extraction is **one Custard run per program or
+library**, depending on all checked files.
+
 ```makefile
-# Expects FSTAR_HOME to point to a built FStarLang/FStar@fstar2 checkout
-FSTAR_HOME ?= tools/FStar
-FSTAR_EXE  ?= $(FSTAR_HOME)/bin/fstar.exe
-KRML_HOME  ?= $(FSTAR_HOME)/karamel
-KRML_EXE   ?= $(KRML_HOME)/krml
+FSTAR_EXE ?= $(shell which fstar.exe)
 
-CACHE_DIR  = _cache
-OUTPUT_DIR = _output
-EXTRACT_DIR = _extract
+CACHE_DIR = _cache
+OUT_DIR   = _out
 
-# F* flags
-# --already_cached: skip re-checking the standard libraries
-# --ext optimize_let_vc: faster VC generation
-# --ext fly_deps: lightweight dependency analysis
-FSTAR_FLAGS = --cache_checked_modules \
-              --cache_dir $(CACHE_DIR) \
-              --odir $(OUTPUT_DIR) \
-              --already_cached Prims,FStar,Pulse.Nolib,Pulse.Lib,Pulse.Class,PulseCore \
-              --ext optimize_let_vc \
-              --ext fly_deps \
-              --include src/spec \
-              --include src/impl
+INCLUDES  = src/spec src/impl test
+ROOTS     = $(wildcard src/spec/*.fst src/spec/*.fsti src/impl/*.fst src/impl/*.fsti test/*.fst)
 
+FSTAR_FLAGS = $(OTHERFLAGS) --cache_checked_modules --cache_dir $(CACHE_DIR) \
+              --odir $(OUT_DIR) $(addprefix --include ,$(INCLUDES)) \
+              --already_cached 'Prims FStar Pulse PulseCore'
 FSTAR = $(FSTAR_EXE) $(FSTAR_FLAGS)
 
-# Source files
-SPEC_FILES  = $(wildcard src/spec/*.fst src/spec/*.fsti)
-IMPL_FILES  = $(wildcard src/impl/*.fst src/impl/*.fsti)
-ALL_FILES   = $(SPEC_FILES) $(IMPL_FILES)
+.PHONY: all verify extract test test-ocaml test-c clean
+all: test
 
-# ── Dependency analysis ────────────────────────────────────────────
-.depend: $(ALL_FILES)
-	$(FSTAR) --dep full $(ALL_FILES) --output_deps_to $@
+# ── Dependency analysis + verification (parallel, incremental) ─────
+.depend: $(ROOTS)
+	$(FSTAR) --dep full $(ROOTS) -o $@
 
 include .depend
 
-# ── Verification ───────────────────────────────────────────────────
 $(CACHE_DIR)/%.checked: | $(CACHE_DIR)
 	$(FSTAR) $<
+	@touch -c $@
 
-$(CACHE_DIR) $(OUTPUT_DIR) $(EXTRACT_DIR):
+$(CACHE_DIR) $(OUT_DIR):
 	mkdir -p $@
 
 verify: $(ALL_CHECKED_FILES)
 
-# ── Extraction (adapt for your modules) ────────────────────────────
-# List the modules to extract to .krml
-KRML_MODULES = MyProject.LowTypes MyProject.Helpers MyProject.Impl
+# ── Extraction: one Custard run per program/library ────────────────
+# Library: every public (.fsti) definition of MyProject.Impl is a root.
+$(OUT_DIR)/MyProject_Impl.c: $(ALL_CHECKED_FILES) | $(OUT_DIR)
+	$(FSTAR) --codegen C --custard_entry_module MyProject.Impl \
+	  --custard_c_no_prefix MyProject.Impl src/impl/MyProject.Impl.fst -o $@
 
-KRML_FILES = $(patsubst %,$(OUTPUT_DIR)/%.krml,$(subst .,_,$(KRML_MODULES)))
+# OCaml spec test: a program rooted at main : unit -> ML unit.
+$(OUT_DIR)/Test.ml: $(ALL_CHECKED_FILES) | $(OUT_DIR)
+	$(FSTAR) --codegen OCaml --custard_main MyProject.Test.main test/MyProject.Test.fst -o $@
 
-$(OUTPUT_DIR)/%.krml: verify | $(OUTPUT_DIR)
-	$(FSTAR) --codegen krml --extract_module $(subst _,.,$*) \
-	  src/impl/$(subst _,.,$*).fst
+extract: $(OUT_DIR)/MyProject_Impl.c
 
-extract-krml: $(KRML_FILES)
+# ── Tests ──────────────────────────────────────────────────────────
+$(OUT_DIR)/test_impl: $(OUT_DIR)/MyProject_Impl.c test/test_impl.c
+	$(CC) -std=c11 -Wall -Wextra -Werror -I$(OUT_DIR) $^ -o $@
 
-# If your code uses tuples (fst/snd), also extract FStar.Pervasives.Native
-STDLIB_KRML = $(OUTPUT_DIR)/FStar_Pervasives_Native.krml
-$(STDLIB_KRML): verify | $(OUTPUT_DIR)
-	$(FSTAR_EXE) --codegen krml --extract_module FStar.Pervasives.Native \
-	  --odir $(OUTPUT_DIR) --cache_dir $(CACHE_DIR) \
-	  --already_cached Prims,FStar \
-	  FStar.Pervasives.Native.fst
+test-c: $(OUT_DIR)/test_impl
+	$<
 
-extract-c: extract-krml $(STDLIB_KRML) | $(EXTRACT_DIR)
-	$(KRML_EXE) \
-	  -tmpdir $(EXTRACT_DIR) \
-	  -skip-compilation \
-	  -warn-error -2-9-17 \
-	  -bundle 'MyProject.Impl=MyProject.Impl,MyProject.LowTypes,MyProject.Helpers[rename=Output]' \
-	  -bundle 'FStar.*,Pulse.*,PulseCore.*,Prims,MyProject.Types,MyProject.Spec' \
-	  -no-prefix MyProject.Impl \
-	  $(KRML_FILES) $(STDLIB_KRML)
+$(OUT_DIR)/test_spec.exe: $(OUT_DIR)/Test.ml
+	$(FSTAR_EXE) --ocamlopt $< -o $@
 
-# ── Testing ────────────────────────────────────────────────────────
-test-extracted: extract-c
-	$(CC) -I$(KRML_HOME)/include -I$(KRML_HOME)/krmllib/dist/minimal \
-	  -I$(EXTRACT_DIR) $(EXTRACT_DIR)/Output.c test/test_impl.c \
-	  -o test/test_impl && test/test_impl
+test-ocaml: $(OUT_DIR)/test_spec.exe
+	$<
 
-# ── Snapshot ───────────────────────────────────────────────────────
-update-snapshot: extract-c
-	cp $(EXTRACT_DIR)/Output.c snapshot/
-	cp $(EXTRACT_DIR)/Output.h snapshot/
+test: test-c test-ocaml
 
-.PHONY: verify extract-krml extract-c test-extracted update-snapshot
+clean:
+	rm -rf $(CACHE_DIR) $(OUT_DIR) .depend
 ```
+
+Notes:
+- `--dep full` emits `$(CACHE_DIR)/X.checked` rules and `ALL_CHECKED_FILES`.
+  It no longer emits `.ml`/`.krml` rules or `ALL_ML_FILES`/`ALL_KRML_FILES`.
+- `-c`/`--cache_checked_modules` writes a checked file only for the file on the
+  command line; the `.fsti.checked` is its own target, which `.depend` orders
+  before the `.fst`.
+- The direct C output is self-contained C11: no krmllib include paths needed.
+- For a program instead of a library use `--custard_main M.main`
+  (`main : unit -> FStar.Int32.t`, or Pulse `fn main () returns Int32.t`).
+- For ML-style code (lists, strings, `int`) use `--codegen Cherry`; for
+  Rust use `--codegen KrmlRust` + `krml`. See the `extraction` skill.
+- `test-ocaml` needs `ocamlfind` and an OCaml compatible with the one that built
+  F* (see the `extraction` skill); drop it from `test` if OCaml is unavailable.
+- Do not add flags that change verifier behavior (e.g. `--ext fly_deps=false`,
+  checking many files in one F* process) to speed up builds.
 
 ## Module Organization Principles
 
 ### Spec vs Implementation Separation
 
 - **`src/spec/`** — Pure specifications using unbounded types (`nat`, `Seq.seq`, `list`,
-  `option`). These define "what" the code should do. They are bundled away during C
-  extraction and produce no C output.
+  `option`). These define "what" the code should do. Custard only emits code
+  reachable from a root, so spec-only definitions produce no C output.
 
 - **`src/impl/`** — Verified implementations using machine-width types (`UInt64.t`,
   `SizeT.t`, `bool`). These define "how" and are extracted to C.
@@ -167,57 +151,46 @@ Every implementation module that should be visible to other modules (or appear i
 the extracted C header) needs an `.fsti` file. Internal helpers in the `.fst` without
 `.fsti` declarations become `static` in extracted C.
 
+- A Pulse `.fst` must repeat each `fn`'s full signature (`requires`/`returns`/`ensures`)
+  from the `.fsti`; omitted clauses default to `emp`.
+- `open`s and module abbreviations in the `.fsti` do not scope over the `.fst`;
+  repeat them.
+- With `--custard_entry_module`, every non-ghost `let` in the `.fsti` is a root.
+  Mark spec helpers there `noextract` (or make them `GTot`/erased), otherwise e.g.
+  a function over `nat` fails C extraction with Error 368.
+
 For detailed guidance on writing extraction-ready code (machine-width types, ghost/erased
-parameters, `inline_for_extraction`, avoiding polymorphic stdlib), see the
-`krmlextraction` skill.
+parameters, `inline_for_extraction`, Cherry), see the `extraction` skill.
 
 ## OCaml Spec Testing
 
-Extract spec modules to OCaml and test the pure logic before writing Pulse code:
-
-```makefile
-FSTAR_LIB_DIR ?= $(FSTAR_HOME)/out/lib
-OCAML_DIR = _ocaml
-
-test-ocaml: verify | $(OCAML_DIR)
-	$(FSTAR) --codegen OCaml --extract_module MyProject.Types src/spec/Types.fst
-	$(FSTAR) --codegen OCaml --extract_module MyProject.Spec src/spec/Spec.fst
-	$(FSTAR) --codegen OCaml --extract_module Test.Spec test/Test.Spec.fst
-	cd $(OCAML_DIR) && \
-	  OCAMLPATH=$(abspath $(FSTAR_LIB_DIR)):$$OCAMLPATH \
-	  ocamlfind ocamlopt -package fstar.lib -linkpkg \
-	    MyProject_Types.ml MyProject_Spec.ml Test_Spec.ml -o test_spec
-	$(OCAML_DIR)/test_spec
-```
+Test the pure logic before writing Pulse code by extracting a test program to OCaml
+(see `test-ocaml` above). The test module has `main : unit -> ML unit`;
+`--custard_main MyProject.Test.main` extracts it with everything it reaches into
+one `.ml`, and `fstar.exe --ocamlopt X.ml -o X.exe` compiles and links it against
+the F* OCaml library.
 
 ## Snapshot Pattern
 
-Keep a committed copy of extracted C for users who don't have F*:
+Keep a committed copy of extracted C for users who don't have F*. Direct C output
+needs no runtime headers, so the snapshot is just the generated files plus tests:
 
 ```
 snapshot/
-├── Output.c              # Extracted C source
-├── Output.h              # Public header
-├── internal/Output.h     # Internal header (if generated)
-├── test_impl.c           # Test harness (copied from test/)
-├── Makefile              # Standalone build
-└── stubs.c               # Any needed stubs (e.g., krmlinit)
+├── MyProject_Impl.c
+├── MyProject_Impl.h
+├── test_impl.c
+└── Makefile        # test: ; $(CC) -std=c11 -I. MyProject_Impl.c test_impl.c -o t && ./t
 ```
 
-Snapshot `Makefile`:
 ```makefile
-KRML_HOME ?= path/to/karamel
-
-CFLAGS = -I$(KRML_HOME)/include -I$(KRML_HOME)/krmllib/dist/minimal -I. -Iinternal
-
-test: test_impl.c Output.c stubs.c
-	$(CC) $(CFLAGS) $^ -o test_impl && ./test_impl
+update-snapshot: $(OUT_DIR)/MyProject_Impl.c
+	cp $(OUT_DIR)/MyProject_Impl.[ch] test/test_impl.c snapshot/
 ```
-
-Update snapshot with `make update-snapshot` after any extraction change.
 
 ## Additional Resources
 
-- See `sourcebuild` skill for building the F*/Pulse/KaRaMeL toolchain
-- See `krmlextraction` skill for KaRaMeL bundle syntax and extraction details
+- See `sourcebuild` skill for building F*/Pulse from source
+- See `extraction` skill for Custard (C, Cherry, OCaml, Rust) extraction details
+- `examples/dependencies/Makefile` in the F* repo is the upstream minimal template
 - See `fstarverifier` skill for F*/Pulse error interpretation

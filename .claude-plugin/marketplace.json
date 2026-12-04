@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
   "name": "proof-copilot",
-  "version": "0.0.6",
+  "version": "0.0.7",
   "description": "F* proof-oriented programming agent and verification skills for Claude Code",
   "owner": {
     "name": "FStarLang",

@@ -156,7 +156,7 @@ curl -s -X POST http://localhost:3001/ \
 To use `fstar-mcp` with your project, determine the correct `include_dirs` and
 `options` from your project's Makefile or build system. Common patterns:
 
-### Standard F*/Pulse project (using fstar2 layout)
+### Standard F*/Pulse project
 
 ```json
 {
@@ -165,7 +165,7 @@ To use `fstar-mcp` with your project, determine the correct `include_dirs` and
   "include_dirs": ["src/spec", "src/impl", "obj"],
   "options": [
     "--cache_dir", "obj",
-    "--already_cached", "Prims FStar Pulse.Lib PulseCore"
+    "--already_cached", "Prims FStar Pulse PulseCore"
   ]
 }
 ```
@@ -179,19 +179,18 @@ To use `fstar-mcp` with your project, determine the correct `include_dirs` and
   "include_dirs": [
     "lib", "specs",
     "code/algo", "code/utils",
-    "obj",
-    "../FStar/pulse/out/lib/pulse/lib",
-    "../karamel/krmllib"
+    "obj"
   ],
   "options": [
     "--cache_dir", "obj",
-    "--already_cached", "Prims FStar PulseCore Pulse.Lib Pulse.Class Pulse.Main",
-    "--ext", "pulse:rvalues",
-    "--ext", "fly_deps",
-    "--ext", "optimize_let_vc"
+    "--already_cached", "Prims FStar Pulse PulseCore"
   ]
 }
 ```
+
+`fstar.exe` finds the F* and Pulse libraries itself; do not add include paths
+into an F* checkout or krmllib. The `--ext` options `pulse:rvalues` and
+`optimize_let_vc` no longer exist, and `fly_deps` is on by default.
 
 ### Deriving options from a Makefile
 

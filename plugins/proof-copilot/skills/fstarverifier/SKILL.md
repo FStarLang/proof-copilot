@@ -15,12 +15,12 @@ This skill is used when:
 ## Verification Commands
 
 ```bash
-# Verify a single file (stage3 fstar.exe includes Pulse support)
+# Verify a single file (fstar.exe includes Pulse support)
 fstar.exe Module.fst
 
 # With project include paths and caching
 fstar.exe --cache_checked_modules --cache_dir _cache \
-  --already_cached Prims,FStar,Pulse.Nolib,Pulse.Lib,Pulse.Class,PulseCore \
+  --already_cached 'Prims FStar Pulse PulseCore' \
   --include path/to/spec --include path/to/impl \
   Module.fst
 
@@ -29,21 +29,30 @@ fstar.exe Module.fsti
 fstar.exe Module.fst
 ```
 
+F* accepts exactly one source file per invocation ("When using --ext fly_deps,
+only one file can be provided"); do not turn `fly_deps` off to batch files.
+
 ### Diagnostic Flags
 
 | Flag | Purpose |
 |------|---------|
 | `--query_stats` | Show per-query timing and success/failure |
-| `--split_queries always` | Send each assertion as a separate Z3 query |
 | `--log_queries` | Write `.smt2` files for Z3 query inspection |
 | `--z3refresh` | Restart Z3 between queries (detect flaky proofs) |
 | `--print_full_names` | Show fully qualified names (catch symbol confusion) |
 | `--print_implicits` | Show implicit arguments (debug unification) |
-| `--detail_errors` | More precise error locations, but can take much longer |
+| `--log_failing_queries` | Write `.smt2` files only for failing queries |
+| `--proof_recovery` | Retry failing queries with higher rlimits, warning on success (for repairing a project after an upgrade; not in pragmas) |
+| `--quake N` | Re-run each query N times to detect flaky proofs |
+| `--report_assumes warn` | Report every `assume`/`admit` |
+| `--message_format json` | Machine-readable diagnostics |
+
+Removed options — do not use: `--split_queries` (each goal is now its own query
+by default), `--detail_errors`, hints (`--use_hints`, `--record_hints`, ...).
 
 ```bash
 # Combined debugging
-fstar.exe --query_stats --split_queries always --z3refresh Module.fst
+fstar.exe --query_stats --z3refresh Module.fst
 ```
 
 ### Resource Limit Options (in-file)
@@ -55,6 +64,27 @@ fstar.exe --query_stats --split_queries always --z3refresh Module.fst
 ```
 
 ## Error Interpretation
+
+### Anatomy of a failure
+
+```
+* Error 19 at Fail.fst(2,49-2,51):
+  - Assertion failed
+  - SMT solver says:
+      unknown because (incomplete quantifiers) (rlimit=5; fuel=8; ifuel=2)
+      ...
+  - Failed to prove: x * x >= x + 1
+  - In context: x: Prims.nat
+  - See also Fail.fst(2,31-2,45)
+```
+
+- `Failed to prove:` is the exact goal, `In context:` the hypotheses Z3 had.
+  Read both before changing anything.
+- F* automatically retries with more fuel/ifuel (the list under "SMT solver says").
+- The default `--z3rlimit` is 5. `canceled`/`resource limits reached` means a
+  timeout; `incomplete quantifiers` means Z3 gave up — spell out the proof.
+- In batch mode F* may report only the first failing definition of a file.
+  Fix it and re-run, or use the `fstarmcp` skill for incremental checking.
 
 ### "Could not prove post-condition"
 
@@ -73,9 +103,13 @@ fstar.exe --query_stats --split_queries always --z3refresh Module.fst
 **Cause:** Symbol not in scope.
 
 **Solutions:**
-1. Check `open` declarations and `module X = ...` aliases
+1. Check `open` declarations and `module X = ...` aliases. `open`s in a
+   `.fsti` do **not** scope over its `.fst` — repeat them.
 2. F* is order-sensitive — definitions must precede their use
 3. Check for typos; use `--print_full_names` on a working reference
+4. `@` on lists needs `open FStar.List.Tot` (warning 337 + error 133 otherwise)
+5. Removed modules: `Pulse.Lib.BoundedIntegers` (use overloaded operators, below),
+   `Pulse.Lib.Primitives` (use `Pulse.Lib.Atomic`)
 
 ### "rlimit exhausted" / "Query cancelled"
 
@@ -99,6 +133,10 @@ fstar.exe --query_stats --split_queries always --z3refresh Module.fst
 1. Add explicit type annotations: `(x <: refined_type)`
 2. Check refinement predicates match
 3. For machine integers, ensure bounds are established
+4. `Expected expression of type Prims.int got ... FStar.SizeT.t` on `<`/`+`:
+   machine-integer operators are overloaded by type but must be in scope.
+   `module SZ = FStar.SizeT` alone is not enough; add
+   `open FStar.SizeT { (<), (+) }` (or write `SZ.(a < b)`).
 
 ### "Subtyping check failed" / "Not a subtype of the expected type"
 
@@ -119,6 +157,26 @@ fstar.exe --query_stats --split_queries always --z3refresh Module.fst
 3. Suppress with `--warn_error -321` only if completeness is verified
 
 ## Pulse-Specific Errors
+
+### "Cannot compose computations in this divergent block" / `stt_div` vs `stt`
+
+**Cause:** A `while` without `decreases` (or `fn rec` without `decreases`,
+spinlocks, `par`, ...) is divergent, but the enclosing `fn` is terminating.
+
+**Solutions:**
+1. Add `decreases <nat expression>` after the loop invariant (preferred)
+2. Or declare the function `divergent fn` (callers then become divergent too)
+
+### "Binding names with a wildcard requires exactly one existential quantifier"
+
+`with x. _;` only works when exactly one `exists*` is in the context.
+Existentials in `requires` are opened automatically, so `with` is unnecessary
+there; otherwise name the slprop: `with v. assert (r |-> v);`.
+
+### "Cannot prove: A.pts_to a s" with an empty context in an `.fst`
+
+A Pulse `fn` in an `.fst` must repeat its full `requires/returns/ensures`
+from the `.fsti`; omitted clauses default to `emp`.
 
 ### "Application of stateful computation cannot have ghost effect"
 
@@ -227,7 +285,7 @@ assert (pure (SZ.v idx < len));
 assert (pure (len <= SZ.v capacity));
 assert (pure (SZ.fits (SZ.v capacity)));
 assert (pure (SZ.fits (SZ.v idx + 1)));
-let next = idx `SZ.add` 1sz;
+let next = idx + 1sz;    // with open FStar.SizeT { (+) }
 ```
 
 ### Calling F* Lemmas from Pulse
@@ -238,18 +296,28 @@ assert (pure (conclusion_of_lemma));
 
 ### Loop Invariants (Pulse)
 ```pulse
-while (!i <^ len)
+open FStar.SizeT { (<), (+) }   // overloaded machine-integer operators
+...
+while (!i < len)
 invariant exists* vi v_acc.
-  R.pts_to i vi **
-  R.pts_to acc v_acc **
+  i |-> vi **
+  acc |-> v_acc **
   A.pts_to arr #p s **
-  pure (SZ.v vi <= Seq.length s /\ v_acc == partial_result s (SZ.v vi))
+  pure (Seq.length s == SZ.v len /\ SZ.v vi <= SZ.v len /\
+        v_acc == partial_result s (SZ.v vi))
+decreases (SZ.v len - SZ.v !i)
 {
   // loop body
 }
 ```
 
-**Do NOT use `invariant b. exists* ...`** style.
+- `fn` is terminating: a `while` needs `decreases`, otherwise the function must
+  be `divergent fn`.
+- Facts from `requires` are not automatically known inside the invariant;
+  restate the ones you need (e.g. `Seq.length s == SZ.v len`).
+- **Do NOT use `invariant b. exists* ...`** style.
+- `+^`, `<^`, ... are deprecated (warning 288): use `+`, `<`, ... Wrapping and
+  bitwise operators keep the hat (`+%^`, `&^`).
 
 ## Verification Strategy
 
@@ -261,14 +329,15 @@ invariant exists* vi v_acc.
 5. Reduce rlimits and harden
 
 ### For Failing Proofs
-1. Run with `--query_stats` to find slow/cancelled queries
-2. Use `--split_queries always` to isolate which assertion fails
-3. Add `assert` statements to binary-search the failure point
-4. Factor the failing part into a separate lemma
-5. If the lemma fails, simplify to a minimal reproducer
+1. Run with `--query_stats` to find slow/cancelled queries (each goal is
+   reported separately)
+2. Read `Failed to prove:` / `In context:` in the error
+4. Add `assert` statements to binary-search the failure point
+5. Factor the failing part into a separate lemma
+6. If the lemma fails, simplify to a minimal reproducer
 
 ### For Flaky Proofs
-1. Run with `--z3refresh` to detect order-dependent proofs
+1. Run with `--z3refresh` or `--quake 5` to detect order-dependent proofs
 2. Reduce rlimit to 10 — if it fails, the proof needs work
 3. Add explicit intermediate assertions to guide Z3
 
@@ -284,7 +353,7 @@ invariant exists* vi v_acc.
 ## Additional Resources
 
 - [Proof-oriented Programming in F*](https://github.com/FStarLang/PoP-in-FStar)
-- `FSTAR_HOME/ulib/` — F* standard library sources
-- `FSTAR_HOME/pulse/test/` — Pulse test cases and examples
-- `FSTAR_HOME/pulse/lib/pulse/lib/` — Pulse library sources
+- `$(fstar.exe --locate_lib)/ulib/` — F* standard library sources
+- `$(fstar.exe --locate_lib)/pulse/pulse/lib/` — Pulse library sources
+- In an F* checkout: `pulse/test/` (Pulse examples), `CHANGES.md` (breaking changes)
 - See the `proofdebugging` skill for systematic debugging workflows
