@@ -2,7 +2,7 @@
 
 Plugins for [F*](https://fstar-lang.org) proof-oriented programming, available for both [GitHub Copilot CLI](https://docs.github.com/copilot/concepts/agents/about-copilot-cli) and [Claude Code](https://claude.ai/code).
 
-The canonical agent and skill files live under `plugins/proof-copilot/` and are shared by both ecosystems. The Copilot CLI plugin reads `plugin.json` at the repo root, which points `agents` and `skills` at `plugins/proof-copilot/agents/` and `plugins/proof-copilot/skills/`. The Claude Code plugin reads `.claude-plugin/marketplace.json` (also at the repo root), which advertises a single plugin sourced from `./plugins/proof-copilot/`; that directory holds `.claude-plugin/plugin.json` plus the same `agents/` and `skills/` subdirectories. The 8 skill files are loaded by both ecosystems verbatim with no duplication.
+The canonical agent and skill files live under `plugins/proof-copilot/` and are shared by both ecosystems. The Copilot CLI plugin reads `plugin.json` at the repo root, which points `agents` and `skills` at `plugins/proof-copilot/agents/` and `plugins/proof-copilot/skills/`. The Claude Code plugin reads `.claude-plugin/marketplace.json` (also at the repo root), which advertises a single plugin sourced from `./plugins/proof-copilot/`; that directory holds `.claude-plugin/plugin.json` plus the same `agents/` and `skills/` subdirectories. The 9 skill files are loaded by both ecosystems verbatim with no duplication.
 
 ## What's Included
 
@@ -24,6 +24,7 @@ The canonical agent and skill files live under `plugins/proof-copilot/` and are 
 | **projectsetup** | Structure a new F*/Pulse verification project with Makefile and directory layout. |
 | **sourcebuild** | Build F*, Pulse, and KaRaMeL from source (fstar2 branch). |
 | **krmlextraction** | Extract verified F*/Pulse code to C via KaRaMeL. |
+| **pal** | Write and verify PAL (Proof Annotated Language for C) annotations and F*/Pulse helper modules, with lessons from large-scale agent proof runs; includes a lint for annotation pitfalls, a toolchain preflight and a verifier-log summarizer. |
 
 ## Prerequisites
 
